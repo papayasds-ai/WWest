@@ -393,8 +393,7 @@ function buildBuilding(scene: THREE.Scene, x: number, z: number, width: number, 
     box(scene, x + side * (doorWidth / 2 + 0.1), doorHeight / 2, frontZ + 0.1, 0.14, doorHeight, 0.18, darkWood);
   }
   box(scene, x, doorHeight + 0.08, frontZ + 0.1, doorWidth + 0.25, 0.17, 0.18, darkWood);
-  // A partly open plank door leaves a clear, traversable entrance.
-  box(scene, x + doorWidth * 0.55, 1.14, frontZ + 0.13, doorWidth * 0.54, 2.26, 0.11, wood, -0.85);
+  // Leave the entrance completely open: no hinged or closed door panel.
 
   for (const i of [-1, 1]) addWindow(scene, x + i * width * 0.29, windowY, frontZ + 0.08, windowWidth, windowHeight);
   if (title === 'JAIL' || title === 'SHERIFF') {
