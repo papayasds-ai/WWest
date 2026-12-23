@@ -1,0 +1,1177 @@
+import * as THREE from 'three';
+import { advanceActor, createTownsperson, type Actor, type ActorModel } from '../entities/characters';
+import { setSeatedPose } from '../entities/seating';
+import type { SeatSpot, WorldRefs } from '../types';
+import { createWoodMaps } from './materials';
+import type { InteriorDesign } from './interiors';
+import { countyRailHeight, REGIONS } from './landscape';
+import { canExitRect } from '../engine/groundCollision';
+
+const TRACK_X = -112;
+const OPPOSING_TRACK_X = TRACK_X - 4.5;
+const MIN_Z = -2700;
+const MAX_Z = 2700;
+const DWELL = 18;
+const PLATFORM_RISE = 0.15;
+const TRAIN_FLOOR_RISE = 1.15;
+const OFFSETS = [-30, -18, -6, 6, 18];
+export const RAIL_STOPS = [
+  { z: -170, name: 'Red Wash Canyon' },
+  { z: 55, name: 'North Fork Depot' },
+  { z: 25, name: 'Cinderwash Junction' },
+  { z: 105, name: 'South Mesa' },
+  ...[...REGIONS].sort((a, b) => a.z < 0 && b.z < 0 ? b.z - a.z : a.z - b.z).map(region => ({ z: region.z, name: region.station })),
+];
+const STOPS = RAIL_STOPS;
+const CINDERWASH_STOP = STOPS.findIndex(stop => stop.name === 'Cinderwash Junction');
+const stopIndex = (name: string): number => STOPS.findIndex(stop => stop.name === name);
+// The public service leaves Cinderwash toward the camera-side North Fork line,
+// then follows the southern route before returning through Red Wash and Frostfang.
+const ROUTE = [CINDERWASH_STOP, ...['North Fork Depot', 'South Mesa', 'Denis Central', 'Red Dune Station', 'Raven Ridge Station', 'Marsh Lord City',
+  'Raven Ridge Station', 'Red Dune Station', 'Denis Central', 'South Mesa', 'North Fork Depot', 'Cinderwash Junction', 'Red Wash Canyon',
+  'Blackwood Crossing', 'Pinecreek Station', 'Frostfang Station', 'Pinecreek Station', 'Blackwood Crossing', 'Red Wash Canyon'].map(stopIndex)];
+const OPPOSITE_ROUTE = [ROUTE[0]!, ...ROUTE.slice(1).reverse()];
+const unitBox = new THREE.BoxGeometry(1, 1, 1);
+const cylinder = new THREE.CylinderGeometry(1, 1, 1, 16);
+const coalLumpGeometry = new THREE.DodecahedronGeometry(0.5, 0);
+const stationBulbGeometry = new THREE.SphereGeometry(0.16, 12, 10);
+const stationBulbMaterial = new THREE.MeshBasicMaterial({ color: '#ffdc9f', toneMapped: false });
+const coachGlassGeometry = new THREE.CircleGeometry(1, 48);
+const coachOuterFrameGeometry = new THREE.RingGeometry(0.84, 1, 48);
+const coachInnerFrameGeometry = new THREE.RingGeometry(0.88, 0.92, 48);
+const mat = (color: string, metalness = 0, roughness = 0.85): THREE.MeshStandardMaterial => new THREE.MeshStandardMaterial({ color, metalness, roughness });
+function coachVelvetTexture(base: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = base; ctx.fillRect(0, 0, 256, 256);
+  for (let y = 16; y < 256; y += 48) for (let x = 16; x < 256; x += 48) {
+    ctx.save(); ctx.translate(x, y);
+    ctx.strokeStyle = 'rgba(225,190,123,.82)'; ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.moveTo(0, -12); ctx.quadraticCurveTo(12, -2, 0, 12); ctx.quadraticCurveTo(-12, -2, 0, -12); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-13, 0); ctx.quadraticCurveTo(-3, -11, 0, 0); ctx.quadraticCurveTo(3, 11, 13, 0); ctx.stroke();
+    for (const angle of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) {
+      ctx.save(); ctx.rotate(angle); ctx.fillStyle = 'rgba(185,206,208,.8)';
+      ctx.beginPath(); ctx.ellipse(0, -7, 3.2, 5.5, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+    }
+    ctx.fillStyle = '#dfbd79'; ctx.beginPath(); ctx.arc(0, 0, 2.2, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+  const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping; texture.anisotropy = 4; return texture;
+}
+const coachVelvet = coachVelvetTexture('#244969');
+const coachVelvetTeal = coachVelvetTexture('#28665b');
+const coachVelvetRose = coachVelvetTexture('#79465c');
+const M = {
+  iron: mat('#474b46', 0.68, 0.42), brass: mat('#b38a46', 0.6, 0.38),
+  wood: mat('#75543a'), stairWood: mat('#a07852'), dark: mat('#463529'), paint: mat('#3b625b', 0.25, 0.55),
+  livery: mat('#6b302c', 0.28, 0.46), ivory: mat('#ddcfad', 0.12, 0.48),
+  chrome: mat('#aab2b2', 0.82, 0.28),
+  cream: mat('#c9b68f'), coachPaint: mat('#c28a35', 0.08, 0.62),
+  seat: new THREE.MeshStandardMaterial({ color: '#f0f3ec', map: coachVelvet, roughness: 0.96 }),
+  seatTeal: new THREE.MeshStandardMaterial({ color: '#d2e6d8', map: coachVelvetTeal, roughness: 0.96 }),
+  seatRose: new THREE.MeshStandardMaterial({ color: '#f0dce3', map: coachVelvetRose, roughness: 0.96 }),
+  carpet: mat('#6a6258'), flower: mat('#d78ea8', 0, 0.8), leaf: mat('#42664b'),
+  glow: new THREE.MeshStandardMaterial({ color: '#ffe4aa', emissive: '#ffb95f', emissiveIntensity: 2.3 }), coal: mat('#282b2b'),
+  gold: mat('#d3a63d', 0.75, 0.3), silver: mat('#b5c0c4', 0.8, 0.3),
+  stone: mat('#857c69'), canvas: mat('#a28a64'),
+  glass: new THREE.MeshStandardMaterial({ color: '#91b0af', transparent: true, opacity: 0.23, roughness: 0.16, depthWrite: false, side: THREE.DoubleSide }),
+};
+const coachFrameDark = new THREE.MeshStandardMaterial({ color: '#38271e', roughness: 0.72, side: THREE.DoubleSide });
+const coachFrameBrass = new THREE.MeshStandardMaterial({ color: '#b48c4f', metalness: 0.65, roughness: 0.38, side: THREE.DoubleSide });
+function coachOvalWindow(parent: THREE.Object3D, x: number, y: number, z: number): void {
+  const towardCenter = Math.sign(x);
+  const pane = new THREE.Mesh(coachGlassGeometry, M.glass);
+  pane.scale.set(0.66, 0.79, 1); pane.rotation.y = Math.PI / 2;
+  pane.position.set(x - towardCenter * 0.105, y, z); parent.add(pane);
+  const rim = new THREE.Mesh(coachOuterFrameGeometry, coachFrameDark);
+  rim.scale.set(0.76, 0.88, 1); rim.rotation.y = Math.PI / 2;
+  rim.position.set(x - towardCenter * 0.13, y, z); rim.castShadow = true; parent.add(rim);
+  const brass = new THREE.Mesh(coachInnerFrameGeometry, coachFrameBrass);
+  brass.scale.set(0.76, 0.88, 1); brass.rotation.y = Math.PI / 2;
+  brass.position.set(x - towardCenter * 0.151, y, z); parent.add(brass);
+}
+
+function coachFlower(parent: THREE.Object3D, x: number, y: number, z: number): void {
+  round(parent, x, y + 0.065, z, 0.085, 0.13, M.brass);
+  round(parent, x, y + 0.19, z, 0.014, 0.18, M.leaf);
+  const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), M.flower);
+  bloom.position.set(x, y + 0.31, z); bloom.scale.set(1, 0.8, 1); parent.add(bloom);
+  for (let i = 0; i < 4; i++) {
+    const angle = i * Math.PI / 2;
+    const petal = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 6), M.flower);
+    petal.position.set(x + Math.cos(angle) * 0.038, y + 0.31, z + Math.sin(angle) * 0.038); parent.add(petal);
+  }
+  const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), M.leaf);
+  leaf.position.set(x + 0.045, y + 0.22, z); leaf.scale.set(1.6, 0.45, 0.7); parent.add(leaf);
+}
+const timber = createWoodMaps(128);
+for (const material of [M.wood, M.stairWood, M.dark]) {
+  material.map = timber.map;
+  material.normalMap = timber.normalMap;
+  material.normalScale.set(0.32, 0.32);
+  material.roughnessMap = timber.roughnessMap;
+}
+
+export type RailProgress = { heist: number; cargo: number; rescue: number; assisted: number };
+export type RailAction = { kind: 'board' | 'leave' | 'sit' | 'stand' | 'heist' | 'rescue' | 'cargo' | 'assist' | 'staff'; label: string; index?: number; seat?: SeatSpot; train?: 'public' | 'opposing' };
+type Rect = { x: number; z: number; w: number; d: number; y: number; minY?: number; maxY?: number };
+type Walkway = { minX: number; maxX: number; minZ: number; maxZ: number; height: (x: number, z: number) => number };
+type Rider = { actor: Actor; stop: number; state: 'waiting' | 'riding' | 'alighting' | 'spent'; timer: number; seat: THREE.Vector2 };
+
+function block(parent: THREE.Object3D, x: number, y: number, z: number, w: number, h: number, d: number, material: THREE.Material): THREE.Mesh {
+  const mesh = new THREE.Mesh(unitBox, material);
+  mesh.position.set(x, y, z);
+  mesh.scale.set(w, h, d);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+function stationLamp(parent: THREE.Object3D, x: number, y: number, z: number, intensity = 6.5, distance = 24): void {
+  const bulb = new THREE.Mesh(stationBulbGeometry, stationBulbMaterial);
+  bulb.position.set(x, y, z); parent.add(bulb);
+  const light = new THREE.PointLight('#ffd08a', intensity, distance, 2);
+  light.position.set(x, y, z); parent.add(light);
+  light.userData.performanceBudgeted = true;
+}
+
+function round(parent: THREE.Object3D, x: number, y: number, z: number, radius: number, height: number, material: THREE.Material): THREE.Mesh {
+  const mesh = new THREE.Mesh(cylinder, material);
+  mesh.position.set(x, y, z);
+  mesh.scale.set(radius, height, radius);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+function strut(parent: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3, width: number, material: THREE.Material): void {
+  const direction = b.clone().sub(a);
+  const mesh = new THREE.Mesh(unitBox, material);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.scale.set(width, direction.length(), width);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+  mesh.castShadow = true; parent.add(mesh);
+}
+
+function sign(parent: THREE.Object3D, text: string, x: number, y: number, z: number, width: number, yaw = 0): void {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 112;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#44352a'; ctx.fillRect(0, 0, 512, 112);
+  ctx.strokeStyle = '#c7a66c'; ctx.lineWidth = 5; ctx.strokeRect(6, 6, 500, 100);
+  ctx.fillStyle = '#f0d9a9'; ctx.font = 'bold 38px Georgia'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, 256, 56, 482);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, width * 112 / 512), new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide }));
+  mesh.position.set(x, y, z); mesh.rotation.y = yaw; parent.add(mesh);
+}
+
+export class Railway {
+  readonly root = new THREE.Group();
+  readonly train = new THREE.Group();
+  readonly opposingTrain = new THREE.Group();
+  readonly progress: RailProgress;
+  readonly seats: SeatSpot[] = [];
+  aboard = false;
+  seated = false;
+  private readonly world: WorldRefs;
+  private readonly heights: number[] = [];
+  private readonly cars: THREE.Group[] = [];
+  private readonly opposingCars: THREE.Group[] = [];
+  private readonly connectors: THREE.Mesh[] = [];
+  private readonly opposingConnectors: THREE.Mesh[] = [];
+  private readonly doors: THREE.Mesh[] = [];
+  private readonly opposingDoors: THREE.Mesh[] = [];
+  private readonly cargo: THREE.Group[] = [];
+  private readonly locomotiveSmoke: THREE.Mesh[] = [];
+  private readonly opposingLocomotiveSmoke: THREE.Mesh[] = [];
+  private readonly solids: Rect[] = [];
+  private readonly pedestrianSurfaces: Walkway[] = [];
+  private readonly people = new THREE.Group();
+  private readonly riders: Rider[] = [];
+  private readonly passengers: Actor[] = [];
+  private readonly passengerHome: THREE.Vector3[] = [];
+  private readonly staff: Actor[] = [];
+  private time = 0;
+  private leg = 0;
+  private stopped = true;
+  private phase = 0;
+  private trainZ = STOPS[CINDERWASH_STOP]!.z;
+  private trainDirection = 1;
+  private opposingTrainZ = STOPS[CINDERWASH_STOP]!.z;
+  private opposingDirection = 1;
+  private opposingStopped = true;
+  private opposingLeg = 0;
+  private opposingPhase = 0;
+  private standPosition = new THREE.Vector3();
+  private seatedOnTrain = false;
+  private seatLocalZ = 0;
+  private readonly trainSeats: Array<{ x: number; z: number }> = [];
+  private readonly evacuation = [0, 0, 0];
+
+  get banditStationTime(): number { return this.stopped && ROUTE[this.leg] === CINDERWASH_STOP ? this.phase : -1; }
+  get banditPlatformY(): number { return this.platformY(STOPS[CINDERWASH_STOP]!.z); }
+  get wildlifeTrainPosition(): THREE.Vector3 { return this.train.position; }
+  get wildlifeTrainMoving(): boolean { return !this.stopped; }
+
+  constructor(scene: THREE.Scene, world: WorldRefs, saved: Partial<RailProgress> | undefined, private readonly design: InteriorDesign) {
+    this.world = world;
+    const valid = (n: unknown, max: number): number => Number.isInteger(n) && Number(n) >= 0 && Number(n) <= max ? Number(n) : 0;
+    this.progress = { heist: valid(saved?.heist, 3), cargo: valid(saved?.cargo, 3), rescue: valid(saved?.rescue, 3), assisted: valid(saved?.assisted, 7) };
+    this.root.name = 'Cinderwash County Railway';
+    scene.add(this.root);
+    this.makeProfile();
+    this.buildTrack();
+    STOPS.forEach((stop) => this.buildStation(stop.z, stop.name));
+    this.buildConnectingWalkways();
+    this.root.add(this.train, this.opposingTrain, this.people);
+    this.train.position.x = TRACK_X;
+    OFFSETS.forEach((offset) => {
+      const car = new THREE.Group();
+      car.name = `Train car ${offset}`;
+      this.train.add(car); this.cars.push(car);
+      this.buildCar(car, offset);
+    });
+    for (let i = 0; i < OFFSETS.length - 1; i++) {
+      const connector = new THREE.Mesh(unitBox, M.iron);
+      connector.name = `Train connector ${i}`;
+      connector.castShadow = true; connector.userData.staticBatchable = false; this.train.add(connector); this.connectors.push(connector);
+    }
+    this.trainDirection=Math.sign(STOPS[ROUTE[1]!]!.z-STOPS[ROUTE[0]!]!.z)||1;
+    this.opposingDirection=Math.sign(STOPS[OPPOSITE_ROUTE[1]!]!.z-STOPS[OPPOSITE_ROUTE[0]!]!.z)||1;
+    const opposite = this.train.clone(true);
+    this.opposingTrain.name = 'Opposing coal train';
+    this.opposingTrain.position.x = OPPOSING_TRACK_X;
+    for (const child of [...opposite.children]) this.opposingTrain.add(child);
+    this.opposingTrain.traverse((object) => {
+      if (object instanceof THREE.Group && object.name.startsWith('Train car ')) this.opposingCars.push(object);
+      if (object instanceof THREE.Mesh && object.name.startsWith('Train connector ')) this.opposingConnectors.push(object);
+      if (object instanceof THREE.Mesh && object.name.startsWith('Train door ')) this.opposingDoors.push(object);
+      if (object instanceof THREE.Mesh && object.name === 'Locomotive smoke puff') {
+        object.material=(object.material as THREE.Material).clone();
+        this.opposingLocomotiveSmoke.push(object);
+      }
+    });
+    this.placeTrain();
+    this.placeOpposingTrain();
+    this.updateCargo();
+  }
+
+  private makeProfile(): void {
+    for (let z = MIN_Z; z <= MAX_Z; z++) this.heights.push(this.world.terrainHeight(TRACK_X, z) + 0.7);
+    // Flatten each station approach and limit the grade to six percent.
+    for (let pass = 0; pass < 24; pass++) {
+      for (let i = 1; i < this.heights.length; i++) this.heights[i] = Math.max(this.heights[i]!, this.heights[i - 1]! - 0.06);
+      for (let i = this.heights.length - 2; i >= 0; i--) this.heights[i] = Math.max(this.heights[i]!, this.heights[i + 1]! - 0.06);
+      for (const stop of STOPS) {
+        const lo = Math.max(0, stop.z - 37 - MIN_Z);
+        const hi = Math.min(this.heights.length - 1, stop.z + 25 - MIN_Z);
+        let top = -Infinity;
+        for (let i = lo; i <= hi; i++) top = Math.max(top, this.heights[i]!);
+        for (let x = TRACK_X; x <= TRACK_X + 18; x += 3) for (let z = stop.z + 10; z <= stop.z + 25; z += 3) {
+          top = Math.max(top, this.world.terrainHeight(x, z) + 0.35);
+        }
+        for (let i = lo; i <= hi; i++) this.heights[i] = top;
+      }
+    }
+    // The local line is cut through the hills. A distant mountain must not
+    // raise every town platform onto a viaduct through the grade constraint.
+    for (let z = -340; z <= 340; z++) this.heights[z - MIN_Z] = countyRailHeight(z);
+    // Keep the track above the terrain after smoothing. The prior downhill
+    // clamps could bury the line under the desert and surrounding terrain.
+    for (let i = 0; i < this.heights.length; i++) {
+      const z = i + MIN_Z;
+      const inStationApproach = z >= -340 && z <= 340 && STOPS.some(stop => z >= stop.z - 38 && z <= stop.z + 49);
+      this.heights[i] = Math.max(this.heights[i]!, this.world.terrainHeight(TRACK_X, z), this.world.terrainHeight(OPPOSING_TRACK_X, z)) + (inStationApproach ? 0.1 : 0.58);
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 1; i < this.heights.length; i++) this.heights[i] = Math.max(this.heights[i]!, this.heights[i - 1]! - .06);
+      for (let i = this.heights.length - 2; i >= 0; i--) this.heights[i] = Math.max(this.heights[i]!, this.heights[i + 1]! - .06);
+    }
+
+    // The closely spaced county depots share one continuous platform grade.
+    // Previously each stop inherited a slightly different terrain sample,
+    // leaving visible steps where their concrete decks joined.
+    const countyStops = this.orderedStops().filter(stop => stop.z >= 0 && stop.z <= 155);
+    if (countyStops.length > 1) {
+      const start = Math.min(...countyStops.map(stop => stop.z + this.platformBounds(stop.z).min));
+      const end = Math.max(...countyStops.map(stop => stop.z + this.platformBounds(stop.z).max));
+      let level = -Infinity;
+      for (let z = start; z <= end; z++) level = Math.max(level, this.railY(z));
+      const old = this.heights.slice();
+      const startGrade = old[Math.round(start - MIN_Z)]!;
+      const endGrade = old[Math.round(end - MIN_Z)]!;
+      const startRamp = Math.max(18, Math.ceil(Math.max(0, level - startGrade) * 25));
+      const endRamp = Math.max(18, Math.ceil(Math.max(0, level - endGrade) * 25));
+      for (let z = Math.max(MIN_Z, start - startRamp); z <= Math.min(MAX_Z, end + endRamp); z++) {
+        const ramp = z < start
+          ? THREE.MathUtils.smoothstep(z, start - startRamp, start)
+          : z > end ? 1 - THREE.MathUtils.smoothstep(z, end, end + endRamp) : 1;
+        const index = z - MIN_Z;
+        this.heights[index] = Math.max(old[index]!, THREE.MathUtils.lerp(old[index]!, level, ramp));
+      }
+    }
+  }
+
+  private railY(z: number): number {
+    const n = THREE.MathUtils.clamp(z - MIN_Z, 0, this.heights.length - 1);
+    const i = Math.floor(n);
+    return THREE.MathUtils.lerp(this.heights[i]!, this.heights[Math.min(i + 1, this.heights.length - 1)]!, n - i);
+  }
+
+  private platformY(z: number): number { return this.railY(z) + PLATFORM_RISE; }
+
+  private orderedStops(): typeof STOPS[number][] { return [...STOPS].sort((a, b) => a.z - b.z); }
+
+  private platformBounds(z: number): { min: number; max: number } {
+    const ordered = this.orderedStops();
+    const index = ordered.findIndex(stop => stop.z === z);
+    const previous = ordered[index - 1], next = ordered[index + 1];
+    return {
+      min: Math.max(-37, previous ? (previous.z + z) / 2 - z : -37),
+      max: Math.min(25, next ? (z + next.z) / 2 - z : 25),
+    };
+  }
+
+  private buildTrack(): void {
+    const rails: THREE.Matrix4[] = [], ties: THREE.Matrix4[] = [], piers: THREE.Matrix4[] = [], ballast: THREE.Matrix4[] = [];
+    for(const trackX of [TRACK_X,OPPOSING_TRACK_X]) this.pedestrianSurfaces.push({
+      minX: trackX - 1.6, maxX: trackX + 1.6, minZ: MIN_Z, maxZ: MAX_Z,
+      height: (_x, z) => this.railY(z) - 0.08,
+    });
+    const dummy = new THREE.Object3D();
+    const matrix = (x: number, y: number, z: number, w: number, h: number, d: number, pitch = 0): THREE.Matrix4 => {
+      dummy.position.set(x, y, z); dummy.rotation.set(pitch, 0, 0); dummy.scale.set(w, h, d); dummy.updateMatrix(); return dummy.matrix.clone();
+    };
+    for (let z = MIN_Z; z < MAX_Z; z += 2) {
+      const y0 = this.railY(z), y1 = this.railY(z + 2);
+      const pitch = -Math.atan2(y1 - y0, 2);
+      for(const trackX of [TRACK_X,OPPOSING_TRACK_X]) {
+        for (const x of [-0.72, 0.72]) rails.push(matrix(trackX + x, (y0 + y1) / 2 - 0.07, z + 1, 0.13, 0.14, Math.hypot(2, y1 - y0) + 0.025, pitch));
+        ballast.push(matrix(trackX, (y0 + y1) / 2 - 0.27, z + 1, 3.2, 0.2, Math.hypot(2, y1 - y0) + 0.04, pitch));
+        ties.push(matrix(trackX, y0 - 0.19, z, 2.5, 0.18, 0.28));
+      }
+      if ((z - MIN_Z) % 12 === 0) {
+        for(const trackX of [TRACK_X,OPPOSING_TRACK_X]) {
+          const ground = this.world.terrainHeight(trackX, z) - 0.5;
+          const height = y0 - 0.3 - ground;
+          if (height > 0.3) piers.push(matrix(trackX, ground + height / 2, z, 1.65, height, 1.5));
+        }
+      }
+    }
+    for (const [matl, transforms] of [[M.iron, rails], [M.dark, ties], [M.stone, piers], [M.cream, ballast]] as const) {
+      const mesh = new THREE.InstancedMesh(unitBox, matl, transforms.length);
+      transforms.forEach((m, i) => mesh.setMatrixAt(i, m));
+      mesh.castShadow = true; mesh.receiveShadow = true; this.root.add(mesh);
+    }
+    for (const z of [MIN_Z, MAX_Z]) for(const trackX of [TRACK_X,OPPOSING_TRACK_X]) {
+      const y = this.railY(z);
+      block(this.root, trackX, y + .48, z, 3.4, .7, .55, M.livery);
+      block(this.root, trackX, y + .86, z, 3.8, .12, .7, M.ivory);
+    }
+  }
+
+  private solid(x: number, y: number, z: number, w: number, d: number): void {
+    this.solids.push({ x, y, z, w, d });
+  }
+
+  private verticalSolid(x: number, z: number, w: number, d: number, minY: number, maxY: number): void {
+    this.solids.push({ x, z, w, d, y: (minY + maxY) * 0.5, minY, maxY });
+  }
+
+  private buildConnectingWalkways(): void {
+    const x = TRACK_X + 4.8;
+    const localStops = this.orderedStops().filter(stop => stop.z >= -340 && stop.z <= 340);
+    for (let i = 0; i < localStops.length - 1; i++) {
+      const current = localStops[i]!, next = localStops[i + 1]!;
+      const start = current.z + this.platformBounds(current.z).max;
+      const end = next.z + this.platformBounds(next.z).min;
+      if (end - start < 3) continue;
+      const top = (z: number): number => this.platformY(z);
+      this.pedestrianSurfaces.push({ minX: x - 1.8, maxX: x + 1.8, minZ: start - 0.05, maxZ: end + 0.05, height: (_x, z) => top(z) });
+      const group = new THREE.Group(); this.root.add(group);
+      for (let z = start; z < end; z += 2) {
+        const next = Math.min(z + 2, end), a = top(z), b = top(next);
+        const deck = block(group, x, (a + b) / 2 - 0.14, (z + next) / 2, 3.6, 0.28, Math.hypot(next - z, b - a) + 0.03, M.stone);
+        deck.rotation.x = -Math.atan2(b - a, next - z);
+        for (const side of [-1, 1]) {
+          const xx = x + side * 1.72;
+          block(group, xx, a + 0.52, z, 0.09, 1.04, 0.09, M.iron);
+          for (const h of [0.5, 1.03]) strut(group, new THREE.Vector3(xx, a + h, z), new THREE.Vector3(xx, b + h, next), 0.075, M.iron);
+          if (Math.round((z - start) / 2) % 3 === 0) {
+            const ground = this.world.terrainHeight(xx, z) - 0.4;
+            if (a > ground + 0.3) {
+              block(group, xx, (ground + a - 0.25) / 2, z, 0.42, a - 0.25 - ground, 0.42, M.stone);
+              this.verticalSolid(xx, z, 0.42, 0.42, ground, a - 0.25);
+              const braceY = Math.max(ground, a - 3.4);
+              strut(group, new THREE.Vector3(xx, braceY, z), new THREE.Vector3(x - side * 1.72, a - 0.3, z), 0.16, M.iron);
+            }
+          }
+        }
+      }
+      for (const side of [-1, 1]) block(group, x + side * 1.72, top(end) + 0.52, end, 0.09, 1.04, 0.09, M.iron);
+      this.batchBoxes(group);
+    }
+  }
+
+  private buildStationStairs(z: number, floor: number, platformEnd: number, side: -1 | 1, outward: -1 | 1): void {
+    const group = new THREE.Group(); this.root.add(group);
+    // The former flight began inside the station office and ran sideways
+    // underneath its roof. Start on the open platform end and run out from
+    // that edge, so the top landing is reachable and the bottom meets ground.
+    const startX = TRACK_X + (side === 1 ? 4.8 : -12.7);
+    const startZ = z + platformEnd - outward * .55;
+    let count = 4;
+    let run = count * .36;
+    let bottom = floor - .08;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const endZ = startZ + outward * run;
+      bottom = Math.min(floor - .08, this.world.terrainHeight(startX, endZ) + .035);
+      const nextCount = Math.max(3, Math.ceil((floor - bottom) / .16));
+      if (nextCount === count) break;
+      count = Math.min(56, nextCount);
+      run = count * .36;
+    }
+    run = count * .36;
+    const endZ = startZ + outward * run;
+    bottom = Math.min(floor - .08, this.world.terrainHeight(startX, endZ) + .035);
+    const rise = Math.max(.08, floor - bottom);
+    const topLandingZ = startZ - outward * .92;
+    block(group, startX, floor - .15, topLandingZ, 2.9, .3, 2.25, M.stairWood);
+    this.pedestrianSurfaces.push({
+      minX: startX - 1.5, maxX: startX + 1.5, minZ: topLandingZ - 1.13, maxZ: topLandingZ + 1.13, height: () => floor,
+    });
+    const heightAt = (zz: number): number => THREE.MathUtils.lerp(floor, bottom,
+      THREE.MathUtils.clamp((zz - startZ) / (endZ - startZ), 0, 1));
+    this.pedestrianSurfaces.push({
+      minX: startX - 1.45, maxX: startX + 1.45,
+      minZ: Math.min(startZ, endZ) - .03, maxZ: Math.max(startZ, endZ) + .03, height: (_x, zz) => heightAt(zz),
+    });
+    for (let i = 0; i < count; i++) {
+      const t = (i + .5) / count;
+      const zz = THREE.MathUtils.lerp(startZ, endZ, t);
+      const y = floor - rise * (i + 1) / count;
+      block(group, startX, y - .09, zz, 2.9, .18, .395, M.stairWood);
+    }
+    for (const railSide of [-1, 1]) {
+      const railX = startX + railSide * 1.34;
+      strut(group, new THREE.Vector3(railX, floor - .2, startZ), new THREE.Vector3(railX, bottom - .2, endZ), .16, M.dark);
+      strut(group, new THREE.Vector3(railX, floor + .96, startZ), new THREE.Vector3(railX, bottom + .96, endZ), .085, M.iron);
+      const posts = Math.max(3, Math.ceil(count / 7));
+      for (let i = 0; i <= posts; i++) {
+        const t = i / posts, zz = THREE.MathUtils.lerp(startZ, endZ, t), y = heightAt(zz);
+        block(group, railX, y + .46, zz, .075, .92, .075, M.iron);
+      }
+    }
+    // A compact ground apron is sampled at the same elevation as the terrain;
+    // it closes the visible gap without leaving an elevated slab or a pit.
+    const lowerPadZ = endZ + outward * 1.05;
+    const groundAt = (x: number, zz: number): number => this.world.terrainHeight(x, zz) + .035;
+    const lowerY = groundAt(startX, lowerPadZ);
+    block(group, startX, lowerY - .1, lowerPadZ, 2.9, .2, 2.25, M.stairWood);
+    this.pedestrianSurfaces.push({
+      minX: startX - 1.48, maxX: startX + 1.48,
+      minZ: lowerPadZ - 1.13, maxZ: lowerPadZ + 1.13, height: (x, zz) => groundAt(x, zz),
+    });
+    this.batchBoxes(group);
+  }
+
+  private batchBoxes(group: THREE.Group): void {
+    const batches = new Map<THREE.Material, THREE.Matrix4[]>();
+    for (const child of [...group.children]) {
+      if (!(child instanceof THREE.Mesh) || child.geometry !== unitBox || Array.isArray(child.material)) continue;
+      child.updateMatrix();
+      const list = batches.get(child.material) ?? [];
+      list.push(child.matrix.clone()); batches.set(child.material, list); group.remove(child);
+    }
+    for (const [material, matrices] of batches) {
+      const mesh = new THREE.InstancedMesh(unitBox, material, matrices.length);
+      matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+      mesh.castShadow = true; mesh.receiveShadow = true; group.add(mesh);
+    }
+  }
+
+  private buildStation(z: number, name: string): void {
+    const floor = this.platformY(z);
+    const bounds = this.platformBounds(z), platformLength = bounds.max - bounds.min;
+    const platformCenter = (bounds.min + bounds.max) / 2;
+    // These decks are visible concrete/wood geometry. Register their tops as
+    // pedestrian floors too, so a player can cross the station without being
+    // left to the terrain below it.
+    this.pedestrianSurfaces.push(
+      { minX: TRACK_X + 1.9, maxX: TRACK_X + 7.7, minZ: z + bounds.min, maxZ: z + bounds.max, height: () => floor },
+      { minX: TRACK_X + 7.6, maxX: TRACK_X + 17.8, minZ: z + 10, maxZ: z + 25, height: () => floor },
+      { minX: TRACK_X - 17.8, maxX: TRACK_X - 7.6, minZ: z + bounds.min, maxZ: z + bounds.max, height: () => floor },
+    );
+    this.design.station(TRACK_X + 12.7, floor, z + 17.5);
+    for (const dz of [-4.5, -2.5, 2.5]) this.solid(TRACK_X + 16.2, floor, z + 17.5 + dz, 1.1, 1.4);
+    const g = new THREE.Group(); g.position.set(TRACK_X, floor, z); this.root.add(g);
+    block(g, 4.8, -0.2, platformCenter, 5.8, 0.4, platformLength, M.stone);
+    block(g, 2.1, 0.012, platformCenter, 0.15, 0.025, platformLength, M.brass);
+    // A second boarding deck and stair access serve the opposing train on the
+    // far side of the paired tracks, mirroring the main platform's grade.
+    block(g, -12.7, -0.2, platformCenter, 10.2, 0.4, platformLength, M.stone);
+    block(g, -8.1, 0.012, platformCenter, 0.15, 0.025, platformLength, M.brass);
+    for (let p = bounds.min + 3.625; p <= bounds.max - 3.625; p += 7.25) {
+      block(g, -7.35, 1.65, p, 0.18, 3.3, 0.18, M.dark);
+      block(g, -17.45, 1.6, p, 0.18, 3.2, 0.18, M.dark);
+    }
+    block(g, -12.7, 3.35, platformCenter, 10.5, 0.28, platformLength, M.paint);
+    sign(g, 'OPPOSING PLATFORM', -17.45, 2.55, platformCenter, 4.7, Math.PI / 2);
+    stationLamp(g, -7.45, 4.25, platformCenter, 5.2, 24);
+    for (const p of [-26, -14, -2].filter(p => p >= bounds.min + 1.5 && p <= bounds.max - 1.5)) {
+      block(g, -13.5, 0.47, p, 0.58, 0.12, 2.65, M.wood);
+      block(g, -13.78, 0.83, p, 0.1, 0.65, 2.65, M.dark);
+      for (const dz of [-1, 1]) block(g, -13.5, 0.23, p + dz, 0.15, 0.46, 0.15, M.iron);
+    }
+    block(g, 12.7, -0.2, 17.5, 10.2, 0.4, 15, M.wood);
+    for (const x of [9, 16.5]) for (const zz of [11, 24]) {
+      const ground = this.world.terrainHeight(TRACK_X + x, z + zz) - floor - 0.4;
+      if (ground < -0.4) {
+        block(g, x, ground / 2, zz, 0.9, -ground, 0.9, M.stone);
+        this.verticalSolid(TRACK_X + x, z + zz, 0.9, 0.9, floor + ground, floor);
+      }
+    }
+    for (let p = bounds.min + 3.625; p <= bounds.max - 3.625; p += 7.25) {
+      block(g, 7.35, 1.65, p, 0.18, 3.3, 0.18, M.dark);
+      const ground = this.world.terrainHeight(TRACK_X + 5, z + p) - floor - 0.4;
+      if (ground < -0.4) {
+        block(g, 5.2, ground / 2, p, 0.65, -ground, 0.65, M.stone);
+        this.verticalSolid(TRACK_X + 5.2, z + p, 0.65, 0.65, floor + ground, floor);
+      }
+    }
+    block(g, 5.8, 3.35, platformCenter, 4.1, 0.2, platformLength, M.paint);
+    sign(g, name.toUpperCase(), 5.8, 3.75, platformCenter, 5.8, Math.PI / 2);
+    if (name === 'Frostfang Station' || name === 'Denis Central') {
+      sign(g, 'END OF THE LINE · ' + name.toUpperCase(), 6.7, 2.85, 24.4, 4.4, Math.PI);
+    }
+    const ordered = this.orderedStops(), stopIndex = ordered.findIndex(stop => stop.z === z);
+    if (stopIndex > 0) sign(g, 'WALKWAY · ' + ordered[stopIndex - 1]!.name.toUpperCase(), 6.9, 2.35, bounds.min + 2, 2.8);
+    if (stopIndex < ordered.length - 1) sign(g, 'WALKWAY · ' + ordered[stopIndex + 1]!.name.toUpperCase(), 6.9, 2.35, bounds.max - 2, 2.8, Math.PI);
+    const benchPositions = [-26, -14, -2].filter(p => p >= bounds.min + 1.5 && p <= bounds.max - 1.5);
+    if (!benchPositions.length) benchPositions.push(platformCenter);
+    for (const p of benchPositions) {
+      block(g, 6.5, 0.47, p, 0.58, 0.12, 2.65, M.wood);
+      block(g, 6.78, 0.83, p, 0.1, 0.65, 2.65, M.dark);
+      for (const dz of [-1.0, 1.0]) block(g, 6.5, 0.23, p + dz, 0.15, 0.46, 0.15, M.iron);
+      for (const dz of [-0.85, 0, 0.85]) this.seats.push({ position: new THREE.Vector3(TRACK_X + 6.5, floor, z + p + dz), yaw: -Math.PI / 2 });
+    }
+    block(g, 17.6, 1.6, 17.5, 0.22, 3.2, 15, M.cream);
+    block(g, 12.7, 1.6, 10, 10, 3.2, 0.22, M.cream);
+    block(g, 9.15, 1.6, 25, 2.9, 3.2, 0.22, M.cream);
+    block(g, 15.6, 1.6, 25, 4.2, 3.2, 0.22, M.cream);
+    block(g, 12.7, 3.35, 17.5, 10.5, 0.28, 15.5, M.paint);
+    sign(g, 'STATION OFFICE', 17.45, 2.6, 17.5, 3.4, -Math.PI / 2);
+    sign(g, name.toUpperCase(), 17.43, 1.55, 17.5, 3.2, -Math.PI / 2);
+    block(g, 7.45, 2.05, 17.5, 0.14, 4.1, 0.14, M.dark);
+    stationLamp(g, 7.45, 4.25, 17.5, 5.2, 24);
+    for (const zz of [11.5, 23.5]) {
+      block(g, 17.43, 2.5, zz, 0.18, 0.35, 0.35, M.brass);
+      block(g, 17.30, 2.5, zz, 0.12, 0.24, 0.24, M.cream);
+    }
+    for (const [x, zz, w, d] of [[17.6, 17.5, 0.22, 15], [12.7, 10, 10, 0.22], [9.15, 25, 2.9, 0.22], [15.6, 25, 4.2, 0.22]]) {
+      this.verticalSolid(TRACK_X + x!, z + zz!, w!, d!, floor, floor + 3.2);
+    }
+    for (const [zz, title] of [[13.5, 'FREIGHT JOBS'], [20.5, 'PASSENGER AID']] as const) {
+      block(g, 12, 0.55, zz, 2.0, 1.1, 1.0, M.dark);
+      block(g, 12, 1.12, zz, 2.15, 0.12, 1.12, M.wood);
+      block(g, 12.25, 1.23, zz, 0.48, 0.09, 0.63, M.cream);
+      block(g, 12.25, 1.285, zz, 0.035, 0.025, 0.6, M.dark);
+      sign(g, title, 11, 1.9, zz, 2.6, -Math.PI / 2);
+      this.solid(TRACK_X + 12, floor, z + zz, 2, 1);
+    }
+    const orderedStops = this.orderedStops();
+    const stationIndex = orderedStops.findIndex(stop => stop.z === z);
+    const beforeGap = stationIndex > 0 ? z - orderedStops[stationIndex - 1]!.z : Infinity;
+    const afterGap = stationIndex + 1 < orderedStops.length ? orderedStops[stationIndex + 1]!.z - z : Infinity;
+    const outward: -1 | 1 = beforeGap >= afterGap ? -1 : 1;
+    const stairEnd = outward < 0 ? bounds.min : bounds.max;
+    if (Math.max(beforeGap, afterGap) > 62) {
+      this.buildStationStairs(z, floor, stairEnd, 1, outward);
+      sign(g, 'STATION STAIRS', 9.15, 2.1, stairEnd - outward * 0.75, 2.3);
+      this.buildStationStairs(z, floor, stairEnd, -1, outward);
+      sign(g, 'STATION STAIRS', -9.15, 2.1, stairEnd - outward * 0.75, 2.3, Math.PI);
+    }
+  }
+
+  private buildCar(car: THREE.Group, offset: number): void {
+    block(car, 0, -0.15, 0, 3.05, 0.3, 11.1, M.wood);
+    block(car, 0, -0.39, 0, 2.8, 0.22, 10.7, M.iron);
+    if (offset !== 18) for (const x of [-1.2, 1.2]) for (const z of [-4, -2.8, 2.8, 4]) {
+      const wheel = round(car, x, -0.75, z, 0.4, 0.18, M.iron);
+      wheel.rotation.z = Math.PI / 2;
+    }
+    if (offset === 18) {
+      // Early 20th-century coal-fired steam locomotive, matching the historic
+      // black engine and yellow passenger coaches in the reference.
+      block(car, 0, 0.38, 0.1, 2.9, 0.72, 10.5, M.dark);
+      block(car, 0, 0.88, 0.35, 2.55, 0.58, 6.6, M.iron);
+      for (const x of [-1.41, 1.41]) {
+        for (const z of [-2.05, -0.15, 1.75]) {
+          const wheel = round(car, x, -0.54, z, 0.55, 0.2, M.iron);
+          wheel.rotation.z = Math.PI / 2;
+          const hub = round(car, x * 1.04, -0.54, z, 0.17, 0.23, M.brass);
+          hub.rotation.z = Math.PI / 2;
+        }
+        block(car, x * 1.02, -0.54, -0.15, 0.075, 0.095, 4.0, M.chrome);
+      }
+      const boiler = round(car, 0, 1.5, 0.8, 0.82, 5.7, M.iron);
+      boiler.rotation.x = Math.PI / 2;
+      for (const z of [-1.45, 0.15, 2.2]) {
+        const band = round(car, 0, 1.5, z, 0.845, 0.09, M.dark);
+        band.rotation.x = Math.PI / 2;
+      }
+      const smokeBox = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), M.dark);
+      smokeBox.scale.set(0.87, 0.82, 0.48); smokeBox.position.set(0, 1.48, 3.55); smokeBox.castShadow = true; smokeBox.receiveShadow = true; car.add(smokeBox);
+      const face = round(car, 0, 1.48, 4.03, 0.74, 0.16, M.iron);
+      face.rotation.x = Math.PI / 2;
+      const faceInset = round(car, 0, 1.48, 4.13, 0.55, 0.07, M.dark);
+      faceInset.rotation.x = Math.PI / 2;
+      for (let i = 0; i < 12; i++) {
+        const angle = i * Math.PI * 2 / 12;
+        const bolt = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), M.brass);
+        bolt.position.set(Math.cos(angle) * 0.65, 1.48 + Math.sin(angle) * 0.65, 4.15); car.add(bolt);
+      }
+      round(car, 0, 2.62, 2.3, 0.27, 1.0, M.dark);
+      round(car, 0, 3.13, 2.3, 0.43, 0.16, M.iron);
+      round(car, 0, 2.28, 2.3, 0.35, 0.14, M.brass);
+      for (const z of [-0.55, 1.0]) {
+        const dome = new THREE.Mesh(new THREE.SphereGeometry(0.32, 16, 10), M.iron);
+        dome.scale.y = 0.72; dome.position.set(0, 2.13, z); dome.castShadow = true; car.add(dome);
+        round(car, 0, 2.03, z, 0.34, 0.08, M.brass);
+      }
+      for (const x of [-0.89, 0.89]) {
+        const pipe = round(car, x, 1.22, 0.55, 0.055, 4.8, M.chrome); pipe.rotation.x = Math.PI / 2;
+        const sideTank = block(car, x * 1.08, 0.9, -0.45, 0.3, 0.8, 2.5, M.dark);
+        sideTank.castShadow = true;
+      }
+      // Open, glazed cab at the rear of the boiler.
+      block(car, 0, 0.45, -3.53, 2.48, 0.16, 2.55, M.dark);
+      block(car, 0, 2.72, -3.53, 2.98, 0.18, 2.86, M.iron);
+      for (const x of [-1.24, 1.24]) {
+        for (const z of [-4.68, -3.53, -2.38]) block(car, x, 1.95, z, 0.12, 1.95, 0.12, M.iron);
+        block(car, x, 1.14, -3.53, 0.13, 0.16, 2.38, M.iron);
+        block(car, x, 2.63, -3.53, 0.13, 0.14, 2.38, M.iron);
+        block(car, x * 1.008, 2.1, -3.53, 0.035, 0.72, 1.35, M.glass);
+      }
+      for (const x of [-1.16, 1.16]) block(car, x, 1.95, -4.72, 0.12, 1.95, 0.12, M.iron);
+      block(car, 0, 1.14, -4.72, 2.3, 0.16, 0.12, M.iron);
+      block(car, 0, 2.63, -4.72, 2.3, 0.14, 0.12, M.iron);
+      block(car, 0, 2.08, -4.79, 1.48, 0.72, 0.035, M.glass);
+      // Front lamp and slatted cowcatcher.
+      block(car, 0, 0.63, 4.87, 2.7, 0.28, 0.24, M.dark);
+      for (let x = -1.05; x <= 1.051; x += 0.3) block(car, x, 0.33, 5.04, 0.07, 0.54, 0.1, M.iron);
+      const headlamp = round(car, 0, 2.44, 4.55, 0.27, 0.16, M.brass);
+      headlamp.rotation.x = Math.PI / 2;
+      const lens = new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 12), stationBulbMaterial);
+      lens.position.set(0, 2.44, 4.66); car.add(lens);
+      for (const x of [-0.98, 0.98]) {
+        const marker = round(car, x, 1.02, 4.68, 0.11, 0.1, M.brass); marker.rotation.x = Math.PI / 2;
+      }
+      for (let i = 0; i < 5; i++) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: '#4a4a47', transparent: true, opacity: 0.18, depthWrite: false }));
+        puff.name = 'Locomotive smoke puff'; puff.position.set(0, 3.3 + i * 0.2, 2.3); puff.scale.setScalar(0.2 + i * 0.05); car.add(puff); this.locomotiveSmoke.push(puff);
+      }
+      return;
+    }
+    if (offset === -18) {
+      // Coal tender immediately behind the locomotive.
+      block(car, 0, 0.35, 0, 2.75, 0.8, 10.55, M.dark);
+      for (const x of [-1.31, 1.31]) {
+        block(car, x, 0.68, 0, 0.14, 1.15, 10.65, M.iron);
+        block(car, x, 1.28, 0, 0.18, 0.09, 10.7, M.chrome);
+        for (let z = -4.5; z <= 4.51; z += 1.5) {
+          const rivet = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), M.brass);
+          rivet.position.set(x * 1.06, 0.83, z); car.add(rivet);
+        }
+      }
+      for (const z of [-5.2, 5.2]) block(car, 0, 0.7, z, 2.7, 1.08, 0.15, M.iron);
+      const coal = new THREE.Group(); car.add(coal);
+      for (let z = -4.35; z <= 4.36; z += 1.45) for (let x = -0.8; x <= 0.81; x += 0.48) {
+        const lump = new THREE.Mesh(coalLumpGeometry, M.coal);
+        lump.position.set(x, 1.13 + Math.random() * 0.16, z + (Math.random() - 0.5) * 0.25);
+        lump.scale.set(0.72 + Math.random() * 0.38, 0.55 + Math.random() * 0.4, 0.86 + Math.random() * 0.36);
+        lump.rotation.set(Math.random(), Math.random() * Math.PI, Math.random()); lump.castShadow = true; coal.add(lump);
+      }
+      this.cargo[1] = coal;
+      return;
+    }
+    if (offset < -6) {
+      for (const x of [-1.46, 1.46]) {
+        block(car, x, 0.35, 0, 0.13, 0.7, 10.9, M.paint);
+        block(car, x, 0.75, 0, 0.17, 0.09, 10.9, M.brass);
+      }
+      const load = new THREE.Group(); car.add(load);
+      for (let z = -4.2; z <= 4.3; z += 1.4) {
+        block(car, -0.55, 0.5, z, 1.5, 1, 1.2, M.wood);
+        block(car, -0.55, 0.96, z, 1.55, 0.1, 1.24, M.dark);
+      }
+      for (let z = -2.8; z <= 2.9; z += 1.4) {
+        const bar = block(load, -0.5, 1.19, z, 0.72, 0.32, 0.95, M.silver);
+        bar.rotation.y = 0.02;
+      }
+      this.cargo[0] = load;
+      return;
+    }
+    block(car, 0, 3.15, 0, 3.22, 0.22, 11.35, M.dark);
+    block(car, 0, 0.014, 0, 2.78, 0.028, 10.78, M.carpet);
+    for (const x of [-1.48, 1.48]) {
+      if (x < 0) block(car, x, 0.49, 0, 0.13, 0.98, 11.0, M.dark);
+      else for (const z of [-3.23, 3.23]) block(car, x, 0.49, z, 0.13, 0.98, 4.3, M.dark);
+      block(car, x, 2.84, 0, 0.13, 0.48, 11.0, M.dark);
+      for (const z of [-5.42, -3.6, -1.03, 1.03, 3.6, 5.42]) block(car, x, 1.86, z, 0.15, 1.8, 0.14, M.wood);
+      const interiorX = x - Math.sign(x) * 0.085;
+      block(car, interiorX, 0.51, 0, 0.045, 0.94, 10.78, M.wood);
+      block(car, interiorX, 2.82, 0, 0.045, 0.4, 10.78, M.wood);
+      block(car, interiorX, 1.005, 0, 0.055, 0.045, 10.78, M.brass);
+      block(car, interiorX, 2.615, 0, 0.055, 0.045, 10.78, M.brass);
+      for (const z of [-4.5, -2.3, 2.3, 4.5]) coachOvalWindow(car, x, 1.86, z);
+      block(car, interiorX, 2.27, 0, 0.1, 0.22, 0.12, M.brass);
+      const sconce = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), M.glow);
+      sconce.position.set(interiorX - Math.sign(x) * 0.06, 2.27, 0); car.add(sconce);
+      const outside = Math.sign(x) * 1.557;
+      const panelSpans = x < 0 ? [[0, 10.7]] : [[-4.15, 2.15], [4.15, 2.15]];
+      for (const [z, length] of panelSpans) {
+        block(car, outside, 0.55, z!, 0.025, 0.7, length!, M.coachPaint);
+        block(car, outside * 1.008, 0.94, z!, 0.03, 0.075, length!, M.ivory);
+        block(car, outside * 1.012, 1.015, z!, 0.028, 0.035, length!, M.chrome);
+        block(car, outside * 1.008, 2.75, z!, 0.03, 0.22, length!, M.coachPaint);
+      }
+      for (const z of [-4.5, -2.3, 2.3, 4.5]) {
+        block(car, outside * 1.01, 1.04, z, 0.035, 0.045, 0.12, M.brass);
+        block(car, outside * 1.01, 2.72, z, 0.035, 0.045, 0.12, M.brass);
+      }
+    }
+    for (const z of [-5.45, 5.45]) {
+      for (const x of [-1.04, 1.04]) block(car, x, 1.48, z, 0.88, 2.96, 0.14, M.dark);
+      block(car, 0, 2.82, z, 1.25, 0.35, 0.14, M.wood);
+    }
+    for(const side of [-1,1]) {
+      const door = block(car, side*1.48, 1.45, 0, 0.13, 2.9, 1.85, M.wood);
+      door.name=`Train door ${offset} ${side}`; door.userData.staticBatchable = false;
+      block(car, side*1.56, 1.44, 0, 0.035, 0.09, 1.92, M.ivory);
+      block(car, side*1.565, 1.4, 0.73, 0.045, 0.25, 0.06, M.brass);
+      this.doors.push(door);
+    }
+    for (const x of [-0.98, 0.98]) for (const z of [-3.65, -1.75, 1.75, 3.65]) {
+      const upholstery = x < 0 ? M.seat : Math.abs(z) > 3 ? M.seatTeal : z < 0 ? M.seatRose : M.seat;
+      block(car, x, 0.36, z, 0.84, 0.12, 0.9, M.dark);
+      block(car, x, 0.49, z, 0.78, 0.16, 0.84, upholstery);
+      block(car, x, 0.83, z - 0.32, 0.78, 0.76, 0.2, upholstery);
+      block(car, x, 1.19, z - 0.32, 0.56, 0.1, 0.23, M.brass);
+      for (const side of [-1, 1]) {
+        block(car, x + side * 0.35, 0.62, z + 0.015, 0.12, 0.34, 0.84, M.wood);
+        block(car, x + side * 0.35, 0.79, z + 0.015, 0.13, 0.12, 0.8, upholstery);
+        block(car, x + side * 0.35, 0.86, z + 0.015, 0.14, 0.025, 0.76, M.brass);
+      }
+      block(car, x, 0.23, z, 0.16, 0.38, 0.52, M.iron);
+      for (const dx of [-0.25, 0, 0.25]) block(car, x + dx, 0.55, z - 0.245, 0.027, 0.02, 0.014, M.brass);
+      this.trainSeats.push({ x, z: offset + z });
+    }
+    // Small salon tables sit between paired seats, leaving the central aisle open.
+    for (const z of [-2.7, 0, 2.7]) {
+      block(car, 0, 0.55, z, 0.12, 0.95, 0.12, M.dark);
+      block(car, 0, 1.035, z, 0.96, 0.07, 0.72, M.dark);
+      block(car, 0, 1.079, z, 0.9, 0.018, 0.66, M.brass);
+      block(car, 0, 1.094, z, 0.84, 0.03, 0.6, M.wood);
+      for (const side of [-1, 1]) block(car, side * 0.3, 0.59, z, 0.06, 0.9, 0.06, M.wood);
+      coachFlower(car, -0.15, 1.11, z);
+      round(car, 0.2, 1.17, z + 0.06, 0.045, 0.11, M.cream);
+    }
+    const cabinLight = new THREE.PointLight('#ffd99c', 2.0, 18, 2);
+    cabinLight.position.set(0, 2.68, 0); cabinLight.userData.performanceBudgeted = true; car.add(cabinLight);
+    for (const z of [-4.2, -1.4, 1.4, 4.2]) {
+      round(car, 0, 3.0, z, 0.2, 0.05, M.brass);
+      const shade = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 8), stationBulbMaterial);
+      shade.scale.set(1.15, 0.6, 1.15); shade.position.set(0, 2.84, z); car.add(shade);
+      if (z !== 1.4) {
+        const lamp = new THREE.PointLight('#ffd39a', 0.55, 7, 2);
+        lamp.position.set(0, 2.65, z); lamp.userData.performanceBudgeted = true; car.add(lamp);
+      }
+    }
+    for (const x of [-1.12, 1.12]) {
+      block(car, x, 2.38, 0, 0.48, 0.07, 9.2, M.wood);
+      for (const z of [-4.2, -1.4, 1.4, 4.2]) block(car, x, 2.22, z, 0.06, 0.36, 0.06, M.brass);
+    }
+  }
+
+  private placeTrain(): void {
+    this.train.position.z = this.trainZ;
+    this.train.rotation.y = this.trainDirection < 0 ? Math.PI : 0;
+    this.cars.forEach((car, i) => car.position.set(0, this.railY(this.trainZ + this.trainDirection * OFFSETS[i]!) + TRAIN_FLOOR_RISE, OFFSETS[i]!));
+    this.connectors.forEach((mesh, i) => {
+      const a = this.cars[i]!.position, b = this.cars[i + 1]!.position;
+      mesh.position.set(0, (a.y + b.y) / 2 - 0.14, (a.z + b.z) / 2);
+      mesh.scale.set(2.1, 0.22, 1.05);
+      mesh.rotation.x = -Math.atan2(b.y - a.y, b.z - a.z);
+    });
+    this.doors.forEach((door) => { door.visible = !this.stopped; });
+  }
+
+  private placeOpposingTrain(): void {
+    this.opposingTrain.position.set(OPPOSING_TRACK_X, 0, this.opposingTrainZ);
+    this.opposingTrain.rotation.y = this.opposingDirection < 0 ? Math.PI : 0;
+    this.opposingCars.forEach((car, i) => car.position.set(0, this.railY(this.opposingTrainZ + this.opposingDirection * OFFSETS[i]!) + TRAIN_FLOOR_RISE, OFFSETS[i]!));
+    this.opposingConnectors.forEach((mesh, i) => {
+      const a = this.opposingCars[i]!.position, b = this.opposingCars[i + 1]!.position;
+      mesh.position.set(0, (a.y + b.y) / 2 - 0.14, (a.z + b.z) / 2);
+      mesh.scale.set(2.1, 0.22, 1.05);
+      mesh.rotation.x = -Math.atan2(b.y - a.y, b.z - a.z);
+    });
+    this.opposingDoors.forEach(door=>{door.visible=!this.opposingStopped;});
+  }
+
+  private trainFloor(localZ: number, center: number, direction = this.trainDirection): number {
+    const centers = OFFSETS.map((offset) => direction * offset).sort((a,b)=>a-b);
+    for (let i = 0; i < centers.length; i++) {
+      const offset = centers[i]!;
+      if (Math.abs(localZ - offset) <= 5.55) return this.railY(center + offset) + TRAIN_FLOOR_RISE;
+      const next = centers[i + 1];
+      if (next !== undefined && localZ > offset + 5.55 && localZ < next - 5.55) {
+        const t = (localZ - offset - 5.55) / (next - offset - 11.1);
+        return THREE.MathUtils.lerp(this.railY(center + offset), this.railY(center + next), t) + TRAIN_FLOOR_RISE;
+      }
+    }
+    return this.railY(center) + TRAIN_FLOOR_RISE;
+  }
+
+  private trainBounds(direction = this.trainDirection): { min: number; max: number } {
+    const centers=OFFSETS.map(offset=>direction*offset);
+    return {min:Math.min(...centers)-5.55,max:Math.max(...centers)+5.55};
+  }
+
+  private updateCargo(): void {
+    this.cargo.forEach((group, i) => { group.visible = (this.progress.cargo & (1 << i)) === 0; });
+  }
+
+  private animateLocomotiveSmoke(): void {
+    const animate = (smoke: THREE.Mesh[], time: number): void => smoke.forEach((puff, index) => {
+      const phase = (time * 0.38 + index * 0.2) % 1;
+      puff.position.set(Math.sin(time * 0.8 + index) * 0.1, 3.25 + phase * 1.45, 2.3 + phase * 0.22);
+      puff.scale.setScalar(0.16 + phase * 0.46);
+      (puff.material as THREE.MeshBasicMaterial).opacity = (1 - phase) * 0.22;
+    });
+    animate(this.locomotiveSmoke,this.time);
+    animate(this.opposingLocomotiveSmoke,this.time+4.7);
+  }
+
+  spawnPeople(model: ActorModel): void {
+    const colors = ['#5a5144', '#69705b', '#805b46', '#514c42', '#586878', '#87634c'];
+    const add = (position: THREE.Vector3, i: number, passenger = false): Actor => {
+      const actor = createTownsperson(model, position, colors[i % colors.length]!, 0.13 + (i * 0.067) % 0.7, passenger ? 'woman' : 'man');
+      this.people.add(actor.root);
+      return actor;
+    };
+    STOPS.forEach((stop, i) => {
+      const floor = this.platformY(stop.z);
+      const staff = add(new THREE.Vector3(TRACK_X + 14, floor, stop.z + 17), i);
+      staff.root.rotation.y = -Math.PI / 2; this.staff.push(staff);
+      const rider = add(new THREE.Vector3(TRACK_X + 4.9, floor, stop.z + 4), i + 4, i%2===0);
+      this.riders.push({ actor: rider, stop: i, state: 'waiting', timer: 0, seat: new THREE.Vector2(i % 2 ? 0.98 : -0.98, i < 2 ? 6 + 3.65 : -6 + 3.65) });
+    });
+    const homes = [new THREE.Vector2(-0.98, -6 + 1.75), new THREE.Vector2(-0.98, 6 + 1.75), new THREE.Vector2(0.98, -6 - 3.65)];
+    homes.forEach((home, i) => {
+      this.passengerHome.push(new THREE.Vector3(home.x, 0, home.y));
+      const actor = add(new THREE.Vector3(TRACK_X + this.trainDirection*home.x, this.trainFloor(this.trainDirection*home.y, this.trainZ) - 0.3, this.trainZ + this.trainDirection*home.y), i + 2, i!==1);
+      actor.root.rotation.y = this.trainDirection < 0 ? Math.PI : 0;
+      if (!(this.progress.assisted & (1 << i))) setSeatedPose(actor, true);
+      this.passengers.push(actor);
+    });
+  }
+
+  private nextStop(): number {
+    return ROUTE[(this.leg + 1) % ROUTE.length]!;
+  }
+
+  private legDuration(): number {
+    return this.routeLegDuration(ROUTE,this.leg);
+  }
+
+  private routeLegDuration(route: readonly number[], leg: number): number {
+    const current=route[leg]!, next=route[(leg+1)%route.length]!;
+    const distance=Math.abs(STOPS[next]!.z-STOPS[current]!.z);
+    return (current===CINDERWASH_STOP?45:DWELL)+distance/(distance>400?24:8)+5;
+  }
+
+  private dwell(): number { return ROUTE[this.leg] === CINDERWASH_STOP ? 45 : DWELL; }
+
+  mapZ(): number { return this.trainZ; }
+
+  timetable(): Array<{ name: string; seconds: number; boarding: boolean }> {
+    return STOPS.map((stop, index) => {
+      if (this.stopped && ROUTE[this.leg] === index) return { name: stop.name, seconds: Math.max(0, Math.ceil(this.dwell() - this.phase)), boarding: true };
+      let leg = this.leg;
+      let seconds = this.legDuration() - this.phase;
+      for (let n = 0; n < ROUTE.length; n++) {
+        leg = (leg + 1) % ROUTE.length;
+        if (ROUTE[leg] === index) break;
+        const next = ROUTE[(leg + 1) % ROUTE.length]!;
+        const distance = Math.abs(STOPS[next]!.z - STOPS[ROUTE[leg]!]!.z);
+        seconds += (ROUTE[leg] === CINDERWASH_STOP ? 45 : DWELL) + distance / (distance > 400 ? 24 : 8) + 5;
+      }
+      return { name: stop.name, seconds: Math.max(0, Math.ceil(seconds)), boarding: false };
+    });
+  }
+
+  status(): string {
+    const stop = STOPS[ROUTE[this.leg]!]!;
+    if (this.stopped) return 'Railway · ' + stop.name + ' · departs in ' + Math.max(0, Math.ceil(this.dwell() - this.phase)) + 's';
+    return 'Railway · ' + STOPS[this.nextStop()]!.name + ' · arrives in ' + Math.max(0, Math.ceil(this.legDuration() - this.phase)) + 's';
+  }
+
+  floorAt(x: number, z: number, y: number, tolerance = 1.35): number | undefined {
+    const dx = x - TRACK_X, local = z - this.trainZ;
+    const bounds=this.trainBounds();
+    if (this.aboard && Math.abs(dx) < 1.65 && local >= bounds.min && local <= bounds.max) return this.trainFloor(local, this.trainZ);
+    let best: number | undefined;
+    let bestDistance = Infinity;
+    for (const s of this.pedestrianSurfaces) {
+      if (x < s.minX || x > s.maxX || z < s.minZ || z > s.maxZ) continue;
+      const top = s.height(x, z);
+      // Feet can be a little above a deck while jumping, and this recovery
+      // lets a player who slipped below a station floor land back on it.
+      const distance = Math.abs(top - y);
+      if (y <= top + tolerance && y >= top - 4.5 && distance < bestDistance) {
+        best = top;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
+  canMove(x: number, z: number, nx: number, nz: number, y: number, radius: number, allowDrop = false): boolean {
+    const surface = this.floorAt(x, z, y);
+    const next = this.floorAt(nx, nz, y);
+    if (!allowDrop && surface !== undefined && next === undefined && y - this.world.terrainHeight(nx, nz) > 1.35) return false;
+    if (this.aboard) {
+      const dx = nx - TRACK_X, dz = nz - this.trainZ;
+      const bounds=this.trainBounds();
+      if (Math.abs(dx) > 1.5 - radius * 0.35 || dz < bounds.min+.1 || dz > bounds.max-.1) return false;
+      for (const offset of [-6, 6]) {
+        const local = dz - this.trainDirection*offset;
+        if (Math.abs(dx) > 1.28 && (dx < 0 || Math.abs(local) > 0.92 || !this.stopped)) return false;
+        if (Math.abs(dx) > 0.57 && Math.abs(local) > 1.22 && Math.abs(local) < 4.16) return false;
+        if (Math.abs(Math.abs(local) - 5.45) < 0.18 && Math.abs(dx) > 0.53) return false;
+      }
+      const forward = dz * this.trainDirection;
+      if (forward < -12 && dx * this.trainDirection < 0.35) return false;
+      if (forward > 12) return false;
+    } else {
+      const dx = nx - TRACK_X, dz = nz - this.trainZ;
+      // The track bed is walkable, but the locomotive and cars always block
+      // the rail corridor, whether stopped or moving.
+      const bounds=this.trainBounds();
+      if (Math.abs(dx)<1.9 && !(Math.abs(x-TRACK_X)<1.9 && Math.abs(dx)>Math.abs(x-TRACK_X)) && dz>bounds.min && dz<bounds.max && Math.abs(y-this.trainFloor(dz,this.trainZ))<1.35) return false;
+      const oppositeX=nx-OPPOSING_TRACK_X, oppositeZ=nz-this.opposingTrainZ, oppositeBounds=this.trainBounds(this.opposingDirection);
+      if(Math.abs(oppositeX)<1.9 && !(Math.abs(x-OPPOSING_TRACK_X)<1.9 && Math.abs(oppositeX)>Math.abs(x-OPPOSING_TRACK_X)) && oppositeZ>oppositeBounds.min && oppositeZ<oppositeBounds.max && Math.abs(y-this.trainFloor(oppositeZ,this.opposingTrainZ,this.opposingDirection))<1.35) return false;
+    }
+    return !this.solids.some((r) => {
+      if (r.minY !== undefined && r.maxY !== undefined) {
+        const actorHeight = radius > 0.6 ? 2.8 : 1.9;
+        if (y >= r.maxY - 0.04 || y + actorHeight <= r.minY) return false;
+      } else if (Math.abs(y - r.y) > 1.35) return false;
+      return !canExitRect(x, z, nx, nz, radius, r.x - r.w / 2, r.x + r.w / 2, r.z - r.d / 2, r.z + r.d / 2);
+    });
+  }
+
+  interaction(p: THREE.Vector3, townSeats: SeatSpot[]): RailAction | undefined {
+    if (this.seated) return { kind: 'stand', label: 'Stand up' };
+    const near = (x: number, y: number, z: number, r: number): boolean => Math.abs(p.y - y) < 1.3 && Math.hypot(p.x - x, p.z - z) < r;
+    if (this.aboard) {
+      for (let i = 0; i < this.passengers.length; i++) {
+        const pos = this.passengers[i]!.root.position;
+        if (this.stopped && ROUTE[this.leg] === CINDERWASH_STOP && this.progress.rescue === 1 && !(this.progress.assisted & (1 << i)) && near(pos.x, pos.y, pos.z, 1.5)) return { kind: 'assist', index: i, label: 'Evacuate passenger ' + (i + 1) };
+      }
+      for (let i = 0; i < 2; i++) {
+        const offset=this.trainDirection*OFFSETS[i]!;
+        const z = this.trainZ + offset;
+        if (this.progress.heist === 1 && !(this.progress.cargo & (1 << i)) && near(TRACK_X + 0.75, this.trainFloor(offset, this.trainZ), z, 2.0)) {
+          return { kind: 'cargo', index: i, label: 'Collect ' + (i === 0 ? 'silver' : 'gold') + ' shipment' };
+        }
+      }
+      for (const seat of this.trainSeats) {
+        if (this.passengerHome.some((h) => Math.abs(h.x - seat.x) < 0.1 && Math.abs(h.z - seat.z) < 0.1)) continue;
+        if (this.riders.some((r) => (r.state === 'riding' || r.state === 'alighting') && Math.abs(r.seat.x - seat.x) < 0.1 && Math.abs(r.seat.y - seat.z) < 0.1)) continue;
+        const seatX=this.trainDirection*seat.x, seatZ=this.trainDirection*seat.z;
+        const spot = new THREE.Vector3(TRACK_X + seatX, this.trainFloor(seatZ, this.trainZ), this.trainZ + seatZ);
+        if (near(spot.x, spot.y, spot.z, 1.05)) return { kind: 'sit', label: 'Sit in seat', seat: { position: spot, yaw: this.trainDirection<0?Math.PI:0 } };
+      }
+      if (this.stopped && [-6, 6].some((offset) => { const z=this.trainDirection*offset; return near(TRACK_X + 1.25, this.trainFloor(z, this.trainZ), this.trainZ + z, 1.45); })) return { kind: 'leave', label: 'Leave train' };
+      return undefined;
+    }
+    if (this.stopped) for (const offset of [-6, 6]) {
+      const z=this.trainDirection*offset;
+      if (near(TRACK_X + 2.7, this.trainFloor(z, this.trainZ), this.trainZ + z, 1.8)) return { kind: 'board', index: z, label: 'Board public train' };
+    }
+    for (const seat of [...this.seats, ...townSeats]) {
+      if (near(seat.position.x, seat.position.y, seat.position.z, 1.1)) return { kind: 'sit', label: 'Sit down', seat };
+    }
+    for (let i = 0; i < STOPS.length; i++) {
+      const stop = STOPS[i]!, floor = this.platformY(stop.z);
+      if (near(TRACK_X + 10.4, floor, stop.z + 13.5, 1.8)) return {
+        kind: 'heist', label: this.progress.heist === 0 ? 'Accept freight heist' : this.progress.heist === 1 && this.progress.cargo === 3 ? 'Deliver stolen shipment' : this.progress.heist === 2 ? 'Freight job complete' : 'Review freight job',
+      };
+      if (near(TRACK_X + 10.4, floor, stop.z + 20.5, 1.8)) return {
+        kind: 'rescue', label: this.progress.rescue === 0 ? 'Accept passenger rescue' : this.progress.rescue === 1 && this.progress.assisted === 7 ? 'Report passenger rescue' : this.progress.rescue === 2 ? 'Rescue complete' : 'Review rescue assignment',
+      };
+      const staff = this.staff[i]?.root.position;
+      if (staff && near(staff.x, staff.y, staff.z, 2.1)) return { kind: 'staff', label: 'Talk to station agent' };
+    }
+    return undefined;
+  }
+
+  perform(action: RailAction, player: Actor): { message: string; cash?: number; honor?: number; wanted?: number } {
+    const p = player.root.position;
+    switch (action.kind) {
+      case 'board':
+        this.aboard = true;
+        p.set(TRACK_X + 0.85, this.trainFloor(action.index!, this.trainZ), this.trainZ + action.index!);
+        return { message: 'Aboard the public train. Use E to sit or leave at a station.' };
+      case 'leave':
+        this.aboard = false;
+        p.set(TRACK_X + 2.8, this.platformY(this.trainZ), p.z);
+        return { message: 'Back on the platform.' };
+      case 'sit': {
+        const seat = action.seat!;
+        this.standPosition.copy(p);
+        this.seatedOnTrain = this.aboard;
+        this.seatLocalZ = seat.position.z - this.trainZ;
+        p.copy(seat.position); p.y -= 0.3;
+        player.root.rotation.y = seat.yaw;
+        this.seated = true; setSeatedPose(player, true);
+        return { message: 'Seated. Press E again to stand.' };
+      }
+      case 'stand':
+        this.seated = false; setSeatedPose(player, false);
+        if (this.seatedOnTrain) {
+          p.set(TRACK_X, this.trainFloor(this.seatLocalZ, this.trainZ), this.trainZ + this.seatLocalZ);
+        } else p.copy(this.standPosition);
+        return { message: 'Standing.' };
+      case 'heist':
+        if (this.progress.heist === 0) { this.progress.heist = 1; return { message: 'Freight heist accepted. Collect gold and silver from the two rear cars.' }; }
+        if (this.progress.heist === 1 && this.progress.cargo === 3) { this.progress.heist = 2; return { message: 'Shipment delivered. Freight heist complete.', cash: 90, wanted: 1 }; }
+        return { message: this.progress.heist === 2 ? 'This freight job is complete.' : 'Collect both precious metal shipments aboard the train.' };
+      case 'cargo':
+        this.progress.cargo |= 1 << action.index!; this.updateCargo();
+        return { message: 'Shipment collected. Return to a station freight desk.' };
+      case 'rescue':
+        if (this.progress.rescue === 0) { this.progress.rescue = 1; return { message: 'Three passengers need help stepping down. Escort them to the platform at Cinderwash Junction.' }; }
+        if (this.progress.rescue === 1 && this.progress.assisted === 7) { this.progress.rescue = 2; return { message: 'All passengers accounted for. Rescue complete.', cash: 55, honor: 15 }; }
+        return { message: this.progress.rescue === 2 ? 'The rescue is complete.' : 'Help all three passengers aboard the train.' };
+      case 'assist':
+        if (this.progress.rescue !== 1) return { message: 'Visit a station passenger aid desk to register for the rescue.' };
+        this.progress.assisted |= 1 << action.index!;
+        this.evacuation[action.index!] = 0.001;
+        setSeatedPose(this.passengers[action.index!]!, false);
+        return { message: 'Passenger escorted to the platform. Check the remaining seats.' };
+      case 'staff':
+        return { message: 'Station agent: Tickets are public. Freight jobs and passenger aid are handled at the office desks.' };
+    }
+  }
+
+  tick(delta: number, player?: Actor): void {
+    if (delta <= 0) return;
+    const previousZ = this.trainZ, previousDirection = this.trainDirection;
+    this.time += delta; this.phase += delta;
+    this.opposingPhase += delta;
+    this.animateLocomotiveSmoke();
+    while (this.phase >= this.legDuration()) {
+      this.phase -= this.legDuration();
+      this.leg = (this.leg + 1) % ROUTE.length;
+    }
+    const start = STOPS[ROUTE[this.leg]!]!.z, end = STOPS[this.nextStop()]!.z;
+    this.trainDirection = Math.sign(end-start) || this.trainDirection;
+    this.stopped = this.phase < this.dwell();
+    const t = THREE.MathUtils.clamp((this.phase - this.dwell()) / (this.legDuration() - this.dwell()), 0, 1);
+    const eased = t * t * (3 - 2 * t);
+    this.trainZ = THREE.MathUtils.lerp(start, end, eased);
+    while(this.opposingPhase>=this.routeLegDuration(OPPOSITE_ROUTE,this.opposingLeg)) {
+      this.opposingPhase-=this.routeLegDuration(OPPOSITE_ROUTE,this.opposingLeg);
+      this.opposingLeg=(this.opposingLeg+1)%OPPOSITE_ROUTE.length;
+    }
+    const opposingStart=STOPS[OPPOSITE_ROUTE[this.opposingLeg]!]!.z;
+    const opposingEnd=STOPS[OPPOSITE_ROUTE[(this.opposingLeg+1)%OPPOSITE_ROUTE.length]!]!.z;
+    this.opposingDirection=Math.sign(opposingEnd-opposingStart)||this.opposingDirection;
+    const opposingDwell=OPPOSITE_ROUTE[this.opposingLeg]===CINDERWASH_STOP?45:DWELL;
+    this.opposingStopped=this.opposingPhase<opposingDwell;
+    const opposingDuration=this.routeLegDuration(OPPOSITE_ROUTE,this.opposingLeg);
+    const opposingT=THREE.MathUtils.clamp((this.opposingPhase-opposingDwell)/(opposingDuration-opposingDwell),0,1);
+    const opposingEased=opposingT*opposingT*(3-2*opposingT);
+    this.opposingTrainZ=THREE.MathUtils.lerp(opposingStart,opposingEnd,opposingEased);
+    if (this.aboard && player) {
+      const localZ = player.root.position.z - previousZ, flip = this.trainDirection * previousDirection;
+      player.root.position.y += this.trainFloor(localZ * flip, this.trainZ) - this.trainFloor(localZ, previousZ, previousDirection);
+      player.root.position.z = this.trainZ + localZ * flip;
+      if (flip < 0) {
+        player.root.position.x = 2 * TRACK_X - player.root.position.x;
+        player.root.rotation.y += Math.PI;
+        this.seatLocalZ = -this.seatLocalZ;
+      }
+    }
+    this.placeTrain();
+    this.placeOpposingTrain();
+    this.passengers.forEach((actor, i) => {
+      const home = this.passengerHome[i]!, helped = Boolean(this.progress.assisted & (1 << i));
+      if (!helped) {
+        actor.root.position.set(TRACK_X + this.trainDirection*home.x, this.trainFloor(this.trainDirection*home.z, this.trainZ) - 0.3, this.trainZ + this.trainDirection*home.z);
+        actor.root.rotation.y=this.trainDirection<0?Math.PI:0;
+        setSeatedPose(actor, true);
+        return;
+      }
+      const elapsed = this.evacuation[i]! > 0 ? Math.min(5, this.evacuation[i]! + delta) : 5;
+      this.evacuation[i] = elapsed;
+      const stop = STOPS[2]!, floor = this.platformY(stop.z);
+      const door = (this.trainDirection*home.z) < 0 ? -6 : 6;
+      const point = actor.root.position;
+      const lerp = THREE.MathUtils.lerp;
+      if (elapsed < 1.5) point.set(TRACK_X + lerp(this.trainDirection*home.x, 0, elapsed / 1.5), floor, stop.z + lerp(this.trainDirection*home.z, door, elapsed / 1.5));
+      else if (elapsed < 3.5) point.set(TRACK_X + lerp(0, 3.8, (elapsed - 1.5) / 2), floor, stop.z + door);
+      else point.set(TRACK_X + 4.3, floor, stop.z + door + (i - 1) * 2);
+      actor.root.rotation.y = Math.PI / 2;
+      if (elapsed < 5) advanceActor(actor, delta, elapsed < 3.5, false);
+    });
+    this.riders.forEach((rider) => {
+      const stop = STOPS[rider.stop]!, floor = this.platformY(stop.z);
+      const atStop = this.stopped && ROUTE[this.leg] === rider.stop;
+      const seat = rider.seat;
+      const seatX=this.trainDirection*seat.x, seatZ=this.trainDirection*seat.y, doorZ=this.trainDirection*6;
+      if (rider.state === 'waiting' && atStop && this.phase > 4 && this.phase < 14) {
+        const t = THREE.MathUtils.clamp((this.phase - 4) / 8, 0, 1);
+        const pos = rider.actor.root.position;
+        if (t < 0.4) pos.set(THREE.MathUtils.lerp(TRACK_X + 4.9, TRACK_X, t / 0.4), floor, stop.z + THREE.MathUtils.lerp(4, doorZ, t / 0.4));
+        else if (t < 0.8) pos.set(TRACK_X, this.trainFloor(THREE.MathUtils.lerp(doorZ,seatZ,(t-0.4)/0.4), this.trainZ), this.trainZ + THREE.MathUtils.lerp(doorZ, seatZ, (t - 0.4) / 0.4));
+        else pos.set(TRACK_X + THREE.MathUtils.lerp(0, seatX, (t - 0.8) / 0.2), this.trainFloor(seatZ, this.trainZ), this.trainZ + seatZ);
+        rider.actor.root.rotation.y = t < 0.4 ? -Math.PI / 2 : this.trainDirection<0?Math.PI:0;
+        advanceActor(rider.actor, delta, true, false);
+        if (t >= 1) { rider.state = 'riding'; rider.timer = this.leg; pos.y -= 0.3; setSeatedPose(rider.actor, true); }
+      } else if (rider.state === 'riding') {
+        const pos = rider.actor.root.position;
+        pos.set(TRACK_X + seatX, this.trainFloor(seatZ, this.trainZ) - 0.3, this.trainZ + seatZ);
+        rider.actor.root.rotation.y=this.trainDirection<0?Math.PI:0;
+        setSeatedPose(rider.actor, true);
+        if (this.stopped && this.leg !== rider.timer) {
+          rider.state = 'alighting'; rider.timer = 0;
+          setSeatedPose(rider.actor, false);
+        }
+      } else if (rider.state === 'alighting') {
+        rider.timer += delta;
+        const t = Math.min(1, rider.timer / 4), pos = rider.actor.root.position;
+        if (t < 0.45) pos.set(TRACK_X + THREE.MathUtils.lerp(seatX, 0, t / 0.45), this.trainFloor(THREE.MathUtils.lerp(seatZ, doorZ, t / 0.45), this.trainZ), this.trainZ + THREE.MathUtils.lerp(seatZ, doorZ, t / 0.45));
+        else pos.set(TRACK_X + THREE.MathUtils.lerp(0, 4.9, (t - 0.45) / 0.55), this.trainFloor(doorZ, this.trainZ), this.trainZ + doorZ);
+        rider.actor.root.rotation.y = Math.PI / 2;
+        advanceActor(rider.actor, delta, true, false);
+        if (t >= 1) { rider.state = 'spent'; rider.timer = 0; }
+      } else if (rider.state === 'spent') {
+        rider.timer += delta;
+        if (rider.timer > 50) {
+          rider.state = 'waiting'; rider.timer = 0;
+          rider.actor.root.position.set(TRACK_X + 4.9, floor, stop.z + 4);
+        }
+      }
+    });
+  }
+}
