@@ -1456,7 +1456,7 @@ function buildImportedInteriors(buildings: ImportedBuildingPlacement[]): void {
 
 function enterImportedInterior(index: number): void {
   const interior = importedInteriors[index];
-  if (!interior || !player || !interior.doorOpen) return;
+  if (!interior || !player) return;
   activeImportedInterior = interior;
   interior.exterior.visible = false;
   interior.room.visible = true;
