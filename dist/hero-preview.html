@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hero GLB Preview</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #d7d2c7; font: 14px system-ui, sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #controls { position: fixed; top: 14px; left: 14px; display: flex; gap: 8px; z-index: 2; }
+    button { border: 0; border-radius: 6px; padding: 8px 12px; background: #4b2d20; color: white; cursor: pointer; }
+    #status { position: fixed; bottom: 12px; left: 14px; color: #2c211b; background: #fff9; padding: 6px 9px; border-radius: 5px; }
+  </style>
+</head>
+<body>
+  <div id="controls"><button data-clip="Idle">Idle</button><button data-clip="Walking">Walk</button><button data-clip="Running">Run</button></div>
+  <div id="status">Loading hero.glb…</div>
+  <script type="module">
+    import * as THREE from '/node_modules/three/build/three.module.js';
+    import { GLTFLoader } from '/node_modules/three/examples/jsm/loaders/GLTFLoader.js';
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#d7d2c7');
+    const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.1, 100);
+    camera.position.set(0, 1.25, 5.6);
+    camera.lookAt(0, 1.0, 0);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    document.body.appendChild(renderer.domElement);
+    scene.add(new THREE.HemisphereLight('#fff6e8', '#564338', 2.1));
+    const sun = new THREE.DirectionalLight('#ffffff', 3.0);
+    sun.position.set(-3, 6, 4); scene.add(sun);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: '#b3a58f', roughness: 1 }));
+    ground.rotation.x = -Math.PI / 2; ground.position.y = -0.03; scene.add(ground);
+    let mixer, active;
+    const status = document.querySelector('#status');
+    const clock = new THREE.Clock();
+    new GLTFLoader().load('/models/player/hero.glb', gltf => {
+      scene.add(gltf.scene);
+      mixer = new THREE.AnimationMixer(gltf.scene);
+      status.textContent = 'Loaded hero.glb · ' + gltf.animations.map(c => c.name).join(', ');
+      const play = name => {
+        const clip = gltf.animations.find(c => c.name === name);
+        if (!clip) return;
+        active?.fadeOut(0.15);
+        active = mixer.clipAction(clip).reset().fadeIn(0.15).play();
+      };
+      document.querySelectorAll('button').forEach(button => button.addEventListener('click', () => play(button.dataset.clip)));
+      play('Idle');
+    }, undefined, error => { status.textContent = 'Could not load hero.glb: ' + error.message; });
+    addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+    function animate() { requestAnimationFrame(animate); mixer?.update(clock.getDelta()); renderer.render(scene, camera); }
+    animate();
+  </script>
+</body>
+</html>

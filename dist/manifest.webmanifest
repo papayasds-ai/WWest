@@ -1,0 +1,13 @@
+{
+  "name": "Dust & Daybreak: The Last Frontier",
+  "short_name": "Dust & Daybreak",
+  "description": "A single-player western journey through the frontier.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#17130e",
+  "theme_color": "#17130e",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

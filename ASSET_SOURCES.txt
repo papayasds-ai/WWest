@@ -1,0 +1,31 @@
+Frontier character model
+This work is based on "Nathan Animated 003 - Walking 3D Man" (https://sketchfab.com/3d-models/nathan-animated-003-walking-3d-man-143a2b1ea5eb4385ae90a73657aca3bc) by Renderpeople (https://sketchfab.com/renderpeople), licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+
+Additional civilian model
+Michelle.glb is from the Three.js example assets (https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/Michelle.glb). The project adds procedural gait and period-inspired clothing.
+
+Horse model
+"White Horse" GLB (https://mint.gg/free-3d-models/white-horse) by Mint, licensed CC0 1.0 Universal. Fallback asset if the user-provided rideable horse cannot load.
+"Draft Horse" GLB (https://mint.gg/free-3d-models/draft-horse) by Mint, licensed CC0 1.0 Universal. Secondary fallback asset if the primary user-provided horse and white horse cannot load.
+The user-provided `midnight_black_horse_3d_model_free.glb` is bundled as `public/models/imported/black-horse.glb`. This is the base mesh for the rideable horse and all six stable coat variants. The game applies runtime coat color, saddle and tack, and a generated horse rig with gait animation. It is also used by the wagon teams.
+
+Pinecreek coachyard
+The user-provided `free_model_of_the_month_-_horse_carriage.glb` is bundled as `public/models/imported/stagecoach.glb` and placed as a coachyard landmark.
+Seven distinct user-provided cowboy scans are bundled as `dusty-cowboy.glb`, `trail-cowboy.glb`, `cowboy-confidence.glb`, `cream-gentleman.glb`, `rugged-cowboy.glb`, `paisley-cowboy.glb`, and `winchester-cowboy.glb`. They are placed around Cinderwash at the saloon, sheriff’s office, bank, stable, and wagonworks. These files contain no character skeletons or animation clips, so they are static town residents; the player keeps the game's animated rig.
+The user-provided `west_street.glb`, `slum_area_village_lowpoly.glb`, and `wild_west_small_wooden_house_scene.glb` are bundled as `pinecreek-west-street.glb`, `pinecreek-miners-row.glb`, and `pinecreek-ranch-house.glb`. Imported town scenes replace the generated Cinderwash, Pine Creek, Blackwood, Frostfang, Red Dune, Raven Ridge, Saint Denis, and Marsh Lord settlement shells. Ranch models replace county lodges, depots, cable stations, and railway station offices. The mining settlement and ranch house supply additional regional town and ranch buildings, including Mirage Oasis.
+The user-provided `snow_town.glb` is bundled as `snow-town.glb` and supplies the Frostfang town. The existing converted `medieval.blend` scene supplies Marsh Lord City. Generated homesteads, regional shop rows, and oasis house shells are disabled in favor of these imported town/building scenes.
+The bundled scans are optimized versions with smaller textures and simplified dense meshes. `tools/prepare_frontier_models.py` documents the export process.
+
+Wildlife models
+American Bison, Deer, Wolf, Red Fox, Cottontail Rabbit, Wild Coyote, Golden Retriever Dog, Bighorn Sheep, Farm Hen, and Flying Bald Eagle GLBs from Mint's public-domain CC0 1.0 library (https://mint.gg/free-3d-models/collection/animals/realistic). The game adds distance-based visibility and real-time gait motion for performance.
+
+Tree model
+"Cottonwood Tree" GLB (https://mint.gg/free-3d-models/cottonwood-tree) by Mint, licensed CC0 1.0 Universal.
+
+Material textures
+CC0 PBR texture maps from Poly Haven (https://polyhaven.com/our-api): sand_01, red_sandstone_wall, rock_face_03, weathered_brown_planks, brown_mud_leaves_01, brown_leather, and rusty_metal_02. Diffuse, normal, and roughness maps are bundled in public/textures/polyhaven/.
+
+Marsh Lord City town model
+Converted from the user-provided medieval.blend town scene. The game export removes the oversized display base and assigns western-style wood, shingle, paint, and iron materials. Original storefronts, a fenced gate, raised approaches, and street lamps fill out the settlement.
+
+Remaining 3D environment geometry, game code, interface, sound synthesis, materials, and textures in this project are original work unless listed above.
