@@ -3185,7 +3185,9 @@ async function boot(): Promise<void> {
       createHorse(scene, world).then((loaded) => { horse = loaded; }),
       addImportedFrontierAssets(scene, (x, z) => world.terrainHeight(x, z)),
       addImportedPineCreekAssets(scene, (x, z) => world.terrainHeight(x, z)),
-      addImportedStagecoach(scene, (x, z) => world.terrainHeight(x, z)).then((wagon) => { wagonHorses.push(wagon); }),
+      addImportedStagecoach(scene, (x, z) => world.terrainHeight(x, z))
+        .then((wagon) => { wagonHorses.push(wagon); })
+        .catch((error: unknown) => { console.warn('Optional stagecoach model is unavailable; continuing without it.', error); }),
     ]);
     buildImportedInteriors([...cinderwashBuildings, ...pineCreekBuildings]);
     void wildlife.loadRealisticModels().catch((error:unknown)=>console.error('Could not load the wildlife models.',error));
