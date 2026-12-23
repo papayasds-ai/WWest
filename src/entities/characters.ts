@@ -196,7 +196,26 @@ export async function loadActorModel(): Promise<ActorModel> {
   loader.setResourcePath('/models/nathan/');
   // Geometry and animation data are embedded together so the browser only
   // needs one model request; the base-color image remains a normal texture.
-  const gltf = await loader.loadAsync('scene.glb');
+  let gltf: Awaited<ReturnType<typeof loader.loadAsync>>;
+  try {
+    gltf = await loader.loadAsync('scene.glb');
+  } catch (error) {
+    // The Nathan scan is optional. Use the bundled rigged crowd cowboy so the
+    // playable character and enemies still load in a source-only checkout.
+    console.warn('Nathan character model is unavailable; using the bundled rigged cowboy.', error);
+    const fallback = await new GLTFLoader().loadAsync('/models/crowd/man_rigged.glb');
+    const fallbackScene = fallback.scene;
+    fallbackScene.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(fallbackScene);
+    const scale = 1.82 / Math.max(0.01, bounds.max.y - bounds.min.y);
+    fallbackScene.scale.setScalar(scale);
+    fallbackScene.position.set(-(bounds.min.x + bounds.max.x) * 0.5 * scale, -bounds.min.y * scale, -(bounds.min.z + bounds.max.z) * 0.5 * scale);
+    fallbackScene.traverse(object => {
+      if (object instanceof THREE.Mesh) { object.castShadow = false; object.receiveShadow = false; }
+    });
+    const walk = fallback.animations.find(clip => clip.name.toLowerCase().includes('walk')) ?? fallback.animations[0];
+    return { scene: fallbackScene, animations: fallback.animations, walkSpeed: walk ? 2.15 : 2.0 };
+  }
   const model = gltf.scene;
   model.traverse(object=>{
     if(!(object instanceof THREE.Mesh)) return;
