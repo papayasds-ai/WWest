@@ -396,9 +396,6 @@ type ImportedInterior = {
   outside: THREE.Vector3;
   inside: THREE.Vector3;
   heading: number;
-  doorPivot: THREE.Group;
-  doorCollider: GroundCollider;
-  doorOpen: boolean;
 };
 const importedInteriors: ImportedInterior[] = [];
 let activeImportedInterior: ImportedInterior | undefined;
@@ -1386,45 +1383,7 @@ function buildImportedInteriors(buildings: ImportedBuildingPlacement[]): void {
       addWallCollider(centerX - frontExtent, centerX + frontExtent, centerZ - halfWidth - thickness, centerZ - halfWidth + thickness);
       addWallCollider(centerX - frontExtent, centerX + frontExtent, centerZ + halfWidth - thickness, centerZ + halfWidth + thickness);
     }
-    // Add an actual hinged, solid door in the opening. Pressing E swings it
-    // inward and removes its collider; only the open doorway can be entered.
-    const doorWidth = Math.min(1.9, gap * 2);
-    const doorDepth = 0.34;
-    const doorFrontX = centerX + forward.x * frontExtent;
-    const doorFrontZ = centerZ + forward.z * frontExtent;
-    const doorCollider: GroundCollider = Math.abs(forward.z) >= Math.abs(forward.x)
-      ? { minX: centerX - doorWidth / 2, maxX: centerX + doorWidth / 2, minZ: doorFrontZ - doorDepth / 2, maxZ: doorFrontZ + doorDepth / 2, minY: floorY, maxY: floorY + 2.92, enabled: true }
-      : { minX: doorFrontX - doorDepth / 2, maxX: doorFrontX + doorDepth / 2, minZ: centerZ - doorWidth / 2, maxZ: centerZ + doorWidth / 2, minY: floorY, maxY: floorY + 2.92, enabled: true };
-    addBuildingCollider(doorCollider);
-    const doorPivot = new THREE.Group();
-    doorPivot.name = `${building.name} hinged front door`;
-    const doorRight = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), building.heading);
-    const hingeWorld = new THREE.Vector3(centerX, floorY, centerZ)
-      .addScaledVector(forward, frontExtent + 0.08)
-      .addScaledVector(doorRight, -doorWidth / 2);
-    doorPivot.position.copy(building.placementRoot.worldToLocal(hingeWorld));
-    const doorWood = new THREE.MeshStandardMaterial({ color: '#704b2f', roughness: 0.91 });
-    const doorTrim = new THREE.MeshStandardMaterial({ color: '#3d2b20', roughness: 0.9 });
-    const doorIron = new THREE.MeshStandardMaterial({ color: '#494039', roughness: 0.68, metalness: 0.48 });
-    const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(doorWidth, 2.82, 0.13), doorWood);
-    doorLeaf.position.set(doorWidth / 2, 1.41, 0);
-    doorLeaf.castShadow = false;
-    doorLeaf.receiveShadow = false;
-    doorPivot.add(doorLeaf);
-    for (let plank = 1; plank < 5; plank++) {
-      const seam = new THREE.Mesh(new THREE.BoxGeometry(0.024, 2.72, 0.018), doorTrim);
-      seam.position.set(doorWidth * plank / 5, 1.41, 0.075);
-      doorPivot.add(seam);
-    }
-    for (const y of [0.2, 2.61]) {
-      const brace = new THREE.Mesh(new THREE.BoxGeometry(doorWidth - 0.12, 0.11, 0.035), doorTrim);
-      brace.position.set(doorWidth / 2, y, 0.082);
-      doorPivot.add(brace);
-    }
-    const latch = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), doorIron);
-    latch.position.set(doorWidth - 0.2, 1.36, 0.11);
-    doorPivot.add(latch);
-    building.placementRoot.add(doorPivot);
+    // Keep the entrance permanently open: no door mesh or door-blocking collider.
     const outside = new THREE.Vector3(centerX, floorY, centerZ).addScaledVector(forward, frontExtent + 1.5);
     outside.y = world.terrainHeight(outside.x, outside.z);
     const center = new THREE.Vector3(centerX, floorY, centerZ);
@@ -1491,9 +1450,6 @@ function buildImportedInteriors(buildings: ImportedBuildingPlacement[]): void {
       outside,
       inside: center.clone().addScaledVector(forward, -0.8),
       heading: building.heading,
-      doorPivot,
-      doorCollider,
-      doorOpen: false,
     });
   }
 }
@@ -1503,7 +1459,6 @@ function enterImportedInterior(index: number): void {
   if (!interior || !player || !interior.doorOpen) return;
   activeImportedInterior = interior;
   interior.exterior.visible = false;
-  interior.doorPivot.visible = false;
   interior.room.visible = true;
   playerVelocity.set(0, 0, 0);
   player.root.position.set(interior.inside.x, interior.inside.y + 0.08, interior.inside.z);
@@ -1516,7 +1471,6 @@ function exitImportedInterior(): void {
   if (!activeImportedInterior || !player) return;
   const interior = activeImportedInterior;
   interior.exterior.visible = true;
-  interior.doorPivot.visible = true;
   interior.room.visible = false;
   activeImportedInterior = undefined;
   playerVelocity.set(0, 0, 0);
@@ -2215,7 +2169,7 @@ function getInteraction(): { kind: string; distance: number; label: string; cont
     if (building) return {
       kind: 'building-enter',
       distance: building.distance,
-      label: building.item.doorOpen ? `Press E to enter ${building.item.name}` : 'Press E to open door',
+      label: `Press E to enter ${building.item.name}`,
       buildingIndex: building.buildingIndex,
     };
   }
@@ -2380,12 +2334,7 @@ function interact(): void {
   if (!choice || !player) return;
   if (choice.kind === 'building-enter' && choice.buildingIndex !== undefined) {
     const building = importedInteriors[choice.buildingIndex];
-    if (building && !building.doorOpen) {
-      building.doorOpen = true;
-      building.doorPivot.rotation.y = 1.38;
-      building.doorCollider.enabled = false;
-      notify('The door swings open.', 1.1);
-    } else enterImportedInterior(choice.buildingIndex);
+    if (building) enterImportedInterior(choice.buildingIndex);
   } else if (choice.kind === 'building-exit') {
     exitImportedInterior();
   } else if ((choice.kind === 'boat' || choice.kind === 'boat-dismount')
