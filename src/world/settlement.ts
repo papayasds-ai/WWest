@@ -328,14 +328,13 @@ function addJailCells(scene: THREE.Scene, x: number, z: number, depth: number): 
   }
 }
 
-function addBuilding(_scene: THREE.Scene, x: number, z: number, width: number, depth: number, title: string, seats: SeatSpot[], surfaces: WalkSurface[], height = 5.5, twoFloor = false): { walls: GroundCollider[]; interior: BuildingInterior } {
+function addBuilding(scene: THREE.Scene, x: number, z: number, width: number, depth: number, title: string, seats: SeatSpot[], surfaces: WalkSurface[], height = 5.5, twoFloor = false): { walls: GroundCollider[]; interior: BuildingInterior } {
   const previous = structureBase;
   structureBase = heightAt(x, z);
   try {
-    // Preserve service/interior collision data, but keep the old rendered shell
-    // out of the scene. The imported Cinderwash town is the visible replacement.
-    const hiddenShell = new THREE.Group();
-    return buildBuilding(hiddenShell as unknown as THREE.Scene, x, z, width, depth, title, seats, surfaces, height, twoFloor);
+    // Keep the procedural Western town as the guaranteed visual fallback.
+    // Imported town scans may add detail later, but are never required to play.
+    return buildBuilding(scene, x, z, width, depth, title, seats, surfaces, height, twoFloor);
   } finally {
     structureBase = previous;
   }
@@ -740,19 +739,32 @@ function addTent(scene: THREE.Scene, x: number, z: number, color: string, scale=
 }
 
 export function buildSettlement(scene: THREE.Scene, refs: WorldRefs, _design: InteriorDesign): SettlementCollisionData {
-  // Retain the retired building builder for older story modules, but never
-  // instantiate it on the compact imported-model map.
-  void addBuilding;
   const colliders: SettlementCollisionData = {
-    // Imported GLBs own all building visuals and collision. The retired
-    // procedural town had invisible floor/interior metadata that trapped the
-    // player below the new streets, so this fresh map starts with none.
     seats: [],
     surfaces: [],
     walls: [],
     interiors: [],
     workers: [],
   };
+
+  // Cinderwash is built from native Three.js geometry so the town is complete
+  // even when optional downloaded GLB scenes are unavailable.
+  // Keep the hotel first: main.ts uses its interior for the upstairs room.
+  const town = [
+    { x: -18, z: -27, width: 18, depth: 14, title: 'HOTEL', height: 6.2, twoFloor: true },
+    { x: -43, z: -27, width: 16, depth: 13, title: 'BANK', height: 5.8 },
+    { x: 8, z: -27, width: 17, depth: 14, title: 'SALOON', height: 6.0 },
+    { x: 34, z: -27, width: 15, depth: 13, title: 'SHERIFF', height: 5.6 },
+    { x: 59, z: -27, width: 16, depth: 14, title: 'DRY GOODS', height: 5.5 },
+    { x: 86, z: -27, width: 18, depth: 16, title: 'STABLES', height: 5.5 },
+    { x: 112, z: -27, width: 15, depth: 13, title: 'TELEGRAPH', height: 5.4 },
+  ] as const;
+  for (const building of town) {
+    const result = addBuilding(scene, building.x, building.z, building.width, building.depth,
+      building.title, colliders.seats, colliders.surfaces, building.height, 'twoFloor' in building && building.twoFloor);
+    colliders.walls.push(...result.walls);
+    colliders.interiors.push(result.interior);
+  }
 
   addBoard(scene, refs);
   const boardLamp = new THREE.PointLight('#ffc777', 7.5, 28, 2);
