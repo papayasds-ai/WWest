@@ -259,9 +259,17 @@ export async function createImportedStoryCharacters(): Promise<THREE.Group[]> {
     '/models/imported/trail-cowboy.glb',
     '/models/imported/rugged-cowboy.glb',
   ];
+  const fallbackSource = await importedSource('/models/crowd/man_rigged.glb').catch(() => undefined);
   return Promise.all(urls.map(async (url, index) => {
     const model = new THREE.Group();
-    model.add((await importedSource(url)).clone(true));
+    let source: THREE.Group | undefined;
+    try {
+      source = await importedSource(url);
+    } catch (error) {
+      console.warn(`Optional story character ${url} is unavailable; using the bundled cowboy.`, error);
+      source = fallbackSource;
+    }
+    if (source) model.add(source.clone(true));
     normalizeAsset(model, 1.74);
     model.name = `Story character ${index + 1}`;
     const root = new THREE.Group();
